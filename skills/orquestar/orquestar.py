@@ -4,6 +4,7 @@
 import argparse
 import contextlib
 from datetime import datetime, timedelta
+import hashlib
 import importlib.util
 import json
 import os
@@ -12,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from types import SimpleNamespace
 import unicodedata
@@ -84,6 +86,7 @@ INACTIVIDAD_PASO_S = perfiles.INACTIVIDAD_PASO_S
 GRACIA_CIERRE_JSON_S = perfiles.GRACIA_CIERRE_JSON_S
 CUOTA_REINTENTO_S = perfiles.CUOTA_REINTENTO_S
 ESPERAS_REINTENTO_ARNES_S = (60, 300, 900)
+INTENTOS_SUITE_POR_DIFICULTAD = 3
 
 SKILL = Path(__file__).resolve().with_name("SKILL.md")
 METRICAS = registro_metricas.ARCHIVO
@@ -765,6 +768,11 @@ def construir_prompt_agente(root: Path, rol: str, prompt: str) -> str:
 
 def verificar(root: Path, comando: str, iid: str = "") -> int:
     """Ejecuta un comando de verificación reutilizando evidencias de la misma huella de producto."""
+    codigo, _, _ = _verificar(root, comando, iid)
+    return codigo
+
+
+def _verificar(root: Path, comando: str, iid: str = "", *, capturar: bool = False) -> tuple[int, str, str]:
     root = Path(root)
     excluir(root)
     huella = huella_producto(root)
@@ -782,10 +790,21 @@ def verificar(root: Path, comando: str, iid: str = "") -> int:
             },
         )
         print(f"[orquestar] verificación reutilizada en verde ({comando})", flush=True)
-        return 0
+        return 0, huella, ""
 
     t0 = time.monotonic()
-    res = subprocess.run(comando, cwd=str(root), shell=True)
+    salida = ""
+    if capturar:
+        print(f"[orquestar] ejecutando suite de cierre ({comando})", flush=True)
+        with tempfile.TemporaryFile() as captura:
+            res = subprocess.run(comando, cwd=str(root), shell=True, stdout=captura, stderr=subprocess.STDOUT)
+            final = captura.seek(0, os.SEEK_END)
+            captura.seek(max(0, final - 8000))
+            salida = captura.read().decode("utf-8", errors="replace").strip()
+        if salida:
+            print(salida, flush=True)
+    else:
+        res = subprocess.run(comando, cwd=str(root), shell=True)
     dur = round(time.monotonic() - t0)
     registrar_evidencia(root, huella, comando, res.returncode, dur)
     registrar(
@@ -801,7 +820,7 @@ def verificar(root: Path, comando: str, iid: str = "") -> int:
             "duracion_s": dur,
         },
     )
-    return res.returncode
+    return res.returncode, huella, salida
 
 
 # ------------------------------------------------------------------ invocación de roles y pasos directos
@@ -1666,6 +1685,99 @@ def _siguiente_dificultad(actual: str) -> str | None:
     return niveles[idx + 1] if idx + 1 < len(niveles) else None
 
 
+def _registrar_fallo_suite(root: Path, version: str, comando: str, codigo: int, huella: str, salida: str) -> str:
+    """Registra o reabre la recuperación de una suite y devuelve el motivo si debe detenerse."""
+    clave = hashlib.sha256(comando.encode("utf-8")).hexdigest()
+    _, bugs_dir = backlog_dirs(root)
+    prefijo = _prefijo_proyecto(root)
+    vk = vkey(version)
+    fichas = [(f, frontmatter(f)) for f in sorted(bugs_dir.glob("*.md"))]
+    ficha, fm = next(
+        (
+            (f, datos)
+            for f, datos in fichas
+            if str(datos.get("suite_cierre")).lower() == "true"
+            and datos.get("suite_clave") == clave
+            and vkey(datos.get("version")) == vk
+        ),
+        (None, {}),
+    )
+    hoy = datetime.now().date().isoformat()
+    if ficha is None:
+        patron = re.compile(rf"^B-{re.escape(prefijo)}-(\d+)(?:[-.]|$)")
+        numeros = (patron.match(str(datos.get("id") or f.stem)) for f, datos in fichas)
+        siguiente = max((int(m[1]) for m in numeros if m), default=0) + 1
+        iid = f"B-{prefijo}-{siguiente:04d}"
+        ficha = bugs_dir / f"{iid}-suite-roja-al-cerrar-version.md"
+        titulo = "La suite falla al cerrar la versión"
+        texto = (
+            f'---\nid: {iid}\ntitle: "{titulo}"\ntype: bug\nweight: 10\nversion: "{version}"\n'
+            f"created_at: {hoy}\nsuite_cierre: true\nsuite_clave: {clave}\n---\n\n# {iid}: {titulo}\n\n"
+            "Ejecutar el comando indicado en la evidencia desde la raíz del proyecto. "
+            "La suite debe pasar antes de revisar o cerrar la versión.\n"
+        )
+    else:
+        iid = str(fm["id"])
+        texto = ficha.read_text(encoding="utf-8")
+
+    status_anterior = fm.get("status")
+    if status_anterior in {"blocked", "cancelled", "rejected", "superseded"}:
+        return f"{iid}: la suite de cierre sigue en rojo (código {codigo}); el bug está en {status_anterior}."
+
+    dificultad = fm.get("dificultad") or "media"
+    intentos = int(fm.get("suite_intentos") or 0) if fm.get("suite_dificultad") == dificultad else 0
+    intentos += status_anterior == "completed"
+    bloqueado = False
+    if intentos >= INTENTOS_SUITE_POR_DIFICULTAD:
+        siguiente_nivel = _siguiente_dificultad(dificultad)
+        if siguiente_nivel:
+            print(f"[orquestar] {iid}: escalando dificultad {dificultad} -> {siguiente_nivel}.", flush=True)
+            dificultad, intentos = siguiente_nivel, 0
+        else:
+            bloqueado = True
+
+    campos = {
+        "status": "blocked" if bloqueado else "planned",
+        "dificultad": dificultad,
+        "updated_at": hoy,
+        "suite_dificultad": dificultad,
+        "suite_intentos": intentos,
+    }
+    cabecera, separador, cuerpo = texto.partition("\n---\n")
+    lineas = [linea for linea in cabecera.splitlines() if linea.partition(":")[0] not in campos]
+    lineas.extend(f"{campo}: {valor}" for campo, valor in campos.items())
+    cuerpo = re.sub(r"^## Último fallo de suite\n.*?(?=^## |\Z)", "", cuerpo, flags=re.M | re.S)
+    detalle = "\n".join(f"    {linea}" for linea in (salida or "(sin salida)").splitlines())
+    evidencia = (
+        f"\n\n## Último fallo de suite\n\nComando:\n\n    {comando}\n\n"
+        f"Código: {codigo}. Huella del producto: `{huella}`.\n\n{detalle}\n"
+    )
+    bugs_dir.mkdir(parents=True, exist_ok=True)
+    temporal = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=bugs_dir, delete=False)
+    ruta_temporal = Path(temporal.name)
+    try:
+        with temporal:
+            temporal.write("\n".join(lineas) + separador + cuerpo.rstrip() + evidencia)
+        ruta_temporal.replace(ficha)
+    finally:
+        ruta_temporal.unlink(missing_ok=True)
+
+    if (root / ".git").exists():
+        ruta = ficha.relative_to(root).as_posix()
+        subprocess.run(["git", "add", "--", ruta], cwd=root, env=_git_env(), check=True)
+        subprocess.run(
+            ["git", "commit", "-qm", f"docs(plan): [{iid}] - registrar fallo de suite de cierre", "--only", "--", ruta],
+            cwd=root,
+            env=_git_env(),
+            check=True,
+        )
+
+    if bloqueado:
+        return f"{iid}: suite de cierre en rojo tras {intentos} intentos en {dificultad} (código {codigo}). {salida[-500:]}"
+    print(f"[orquestar] {iid}: suite roja registrada para {version} ({intentos} intentos en {dificultad}).", flush=True)
+    return ""
+
+
 def bucle(
     root: Path,
     docs: str = "docs/requirements",
@@ -1733,16 +1845,23 @@ def bucle(
             ingerir(root)
             est = estado(root, docs)
 
-            # Pasar suite completa de versión una sola vez por huella de producto antes de revisar-version / cerrar
-            if est[0] in ("PASO", "PARAR") and suite_cmd:
-                es_cierre_version = (est[0] == "PASO" and est[1] == "revisar-version") or (
-                    est[0] == "PARAR" and str(est[1]).startswith("Versión ")
-                )
-                if es_cierre_version and verificar(root, suite_cmd) != 0:
-                    msg = "Suite de versión en rojo al cerrar; corrige los fallos o regístralos con /bug-add."
-                    print(f"[orquestar] PARAR: {msg}", flush=True)
-                    avisar(root, "error", msg)
-                    return 1
+            if suite_cmd:
+                version_cierre = None
+                if est[:2] == ("PASO", "revisar-version"):
+                    version_cierre = est[2]
+                elif est[0] == "PARAR" and est[1].startswith("Versión "):
+                    version_cierre = git("branch", "--show-current", cwd=root).partition("/")[2]
+                if version_cierre:
+                    codigo_suite, huella_suite, salida_suite = _verificar(root, suite_cmd, capturar=True)
+                    if codigo_suite:
+                        motivo = _registrar_fallo_suite(
+                            root, version_cierre, suite_cmd, codigo_suite, huella_suite, salida_suite
+                        )
+                        if motivo:
+                            print(f"[orquestar] PARAR: {motivo}", flush=True)
+                            avisar(root, "bloqueo", motivo)
+                            return 1
+                        continue
 
             if est[0] == "FIN":
                 print(f"[orquestar] FIN: {est[1]}", flush=True)
