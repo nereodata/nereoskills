@@ -541,6 +541,11 @@ def _producto_activa(root: Path, version: str) -> bool:
     return False
 
 
+def _version_con_recuperacion_suite(items: list[dict], version: str) -> bool:
+    vk = vkey(version)
+    return any(i["status"] == "completed" and i["suite_huella_fallo"] and vkey(i["version"]) == vk for i in items)
+
+
 def estado(root: Path, docs: str = "docs/requirements") -> tuple:
     """Deduce del disco la siguiente acción sin efectos secundarios."""
     root = Path(root)
@@ -645,7 +650,7 @@ def estado(root: Path, docs: str = "docs/requirements") -> tuple:
         return ("PASO", "resolver-version", v, rama_actual)
     if mot_arq:
         return ("PASO", "revisar-version", v, rama_actual)
-    if any(i["status"] == "completed" and i["suite_huella_fallo"] for i in suyas):
+    if _version_con_recuperacion_suite(suyas, v):
         _, huella_arq = declaracion(arq.read_text(encoding="utf-8"))
         if huella_arq != huella_producto(root):
             return ("PASO", "revisar-version", v, rama_actual)
@@ -1178,7 +1183,9 @@ def _ejecutar_revision_directa(
     """Invoca directamente a Hades desde Python sin agente secretario intermedio."""
     version_dir = get_active_version_dir()
     skills_dir = (version_dir / "skills").resolve()
-    renovar_huella = paso == "revisar-version"
+    renovar_huella = (
+        paso == "revisar-version" and arg is not None and _version_con_recuperacion_suite(backlog(root), arg)
+    )
     if paso == "revisar-plataforma":
         destino = root / "docs/requirements/platform_review.md"
         prompt = (

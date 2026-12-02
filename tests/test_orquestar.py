@@ -325,6 +325,7 @@ class OrquestadorLigeroTests(unittest.TestCase):
     def test_revision_renovada_exige_dictamen_de_la_invocacion_actual(self):
         version = "v0.1"
         huella_anterior = "a" * 64
+        self.tarea("B-DEM-0001", "completed", extra=f"suite_huella_fallo: {huella_anterior}\n")
         informe = self.escribir(
             f"docs/review/versions/{version}-arquitectura.md",
             f"**Veredicto:** APROBADO\nProducto revisado: {huella_anterior}\n",
