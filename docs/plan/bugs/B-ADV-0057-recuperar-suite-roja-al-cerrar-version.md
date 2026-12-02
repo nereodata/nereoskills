@@ -37,4 +37,6 @@ La reescritura T-ADV-0042 (`1b1d559`) sustituyó la recuperación de B-ADV-0006 
 
 El bucle registra el último fallo con el comando, el código, la huella del producto y la cola de la salida. Ejecuta `bug-fix` a través del selector habitual y vuelve a comprobar la suite. Tras tres reparaciones fallidas en una dificultad, sube de nivel. Si agota los tres intentos en `dificil`, bloquea la ficha y avisa con el ID y la última salida.
 
+Las reaperturas conservan las notas de las reparaciones anteriores. Si la reparación cambia la huella del producto, el motor pide un dictamen nuevo para el bug y para el cierre de la versión.
+
 Las dos pruebas de regresión reprodujeron la parada en `v1.3.7` y pasan con el hotfix. La suite completa pasó en una copia limpia con 167 pruebas. También se verificaron Ruff, `git diff --check` y el registro en un repositorio Git temporal con cambios ajenos ya preparados.

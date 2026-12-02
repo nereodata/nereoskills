@@ -237,6 +237,11 @@ class OrquestadorLigeroTests(unittest.TestCase):
         self.tarea("B-DEM-0007", "completed", version=version)
         self.escribir("docs/review/code_reviews/B-DEM-0007-code-review.md", "**Veredicto:** APROBADO\n")
         suite = self.escribir("suite.py", "import sys\nprint('fallo de cierre', file=sys.stderr)\nsys.exit(7)\n")
+        huella_anterior = motor.huella_producto(self.root)
+        revision_version = self.escribir(
+            f"docs/review/versions/{version}-arquitectura.md",
+            f"**Veredicto:** APROBADO\nProducto revisado: {huella_anterior}\n",
+        )
         comando = f'"{sys.executable}" suite.py'
         pasos = []
 
@@ -270,6 +275,9 @@ class OrquestadorLigeroTests(unittest.TestCase):
         )
         registros = (self.root / motor.EVIDENCIAS).read_text(encoding="utf-8").splitlines()
         self.assertEqual([json.loads(fila)["codigo"] for fila in registros], [7, 0])
+        self.assertIn(
+            f"Producto revisado: {motor.huella_producto(self.root)}", revision_version.read_text(encoding="utf-8")
+        )
         self.assertEqual([llamada.args[1] for llamada in avisar.call_args_list], ["version"])
 
     def test_suite_roja_reabre_mismo_bug_escala_y_limita_intentos_entre_lanzamientos(self):
@@ -279,13 +287,18 @@ class OrquestadorLigeroTests(unittest.TestCase):
         self.escribir("suite.py", "print('fallo persistente')\nraise SystemExit(4)\n")
         comando = f'"{sys.executable}" suite.py'
         dificultades = []
+        revisiones = []
 
         def fake_invocar(root, rol, paso, iid, prompt, cmd_override=None):
             if paso == "bug-fix":
                 self.assertEqual(iid, "B-DEM-0001")
                 ficha = motor.fichero_de(root, iid)
                 dificultades.append(motor.frontmatter(ficha)["dificultad"])
-                motor.intervencion._actualizar_estado_ficha(ficha, "completed")
+                ronda = len(dificultades)
+                self.escribir("app.py", f"VERSION = {ronda}\n")
+                motor.intervencion._actualizar_estado_ficha(ficha, "completed", nota=f"Nota de reparación {ronda}.")
+            elif paso == "revisar-tarea":
+                revisiones.append(len(dificultades))
             return 0, {}, "**Veredicto:** APROBADO\n"
 
         with (
@@ -299,12 +312,51 @@ class OrquestadorLigeroTests(unittest.TestCase):
             self.assertEqual(motor.bucle(self.root, test_cmd=comando, espera_max=0), 1)
 
         self.assertEqual(dificultades, ["media"] * 3 + ["dificil"] * 3)
+        self.assertEqual(revisiones, list(range(1, 7)))
         _, bugs_dir = motor.backlog_dirs(self.root)
         (ficha,) = bugs_dir.glob("*.md")
         self.assertEqual(motor.frontmatter(ficha)["status"], "blocked")
         self.assertIn("fallo persistente", ficha.read_text(encoding="utf-8"))
+        for ronda in range(1, 7):
+            self.assertIn(f"Nota de reparación {ronda}.", ficha.read_text(encoding="utf-8"))
         self.assertEqual(avisar.call_args.args[1], "bloqueo")
         self.assertIn("B-DEM-0001", avisar.call_args.args[2])
+
+    def test_revision_renovada_exige_dictamen_de_la_invocacion_actual(self):
+        version = "v0.1"
+        huella_anterior = "a" * 64
+        informe = self.escribir(
+            f"docs/review/versions/{version}-arquitectura.md",
+            f"**Veredicto:** APROBADO\nProducto revisado: {huella_anterior}\n",
+        )
+
+        def revision_interrumpida(root, rol, paso, iid, prompt, cmd_override=None):
+            with informe.open("a", encoding="utf-8") as anterior:
+                anterior.write("\nUna nota parcial.\n")
+            return 1, {}, "La revisión se interrumpió."
+
+        def revision_sin_dictamen(root, rol, paso, iid, prompt, cmd_override=None):
+            return 0, {}, "El informe anterior contiene **Veredicto:** APROBADO."
+
+        def revision_nueva(root, rol, paso, iid, prompt, cmd_override=None):
+            ruta = prompt.split("Escribe el informe en `", 1)[1].split("`", 1)[0]
+            self.assertNotEqual(root / ruta, informe)
+            (root / ruta).write_text("**Veredicto:** APROBADO\n\nDictamen nuevo.\n", encoding="utf-8")
+            return 0, {}, "Informe guardado."
+
+        with patch.object(motor, "_invocar_con_reservas", side_effect=revision_interrumpida) as invocar:
+            resultado, _ = motor._ejecutar_revision_directa(self.root, "revisar-version", version, "release/v0.1")
+            self.assertEqual(resultado, "SIN_PROGRESO")
+            self.assertIn(huella_anterior, informe.read_text(encoding="utf-8"))
+            invocar.side_effect = revision_sin_dictamen
+            resultado, _ = motor._ejecutar_revision_directa(self.root, "revisar-version", version, "release/v0.1")
+            self.assertEqual(resultado, "SIN_PROGRESO")
+            self.assertIn(huella_anterior, informe.read_text(encoding="utf-8"))
+            invocar.side_effect = revision_nueva
+            resultado, _ = motor._ejecutar_revision_directa(self.root, "revisar-version", version, "release/v0.1")
+
+        self.assertEqual(resultado, "OK")
+        self.assertIn(f"Producto revisado: {motor.huella_producto(self.root)}", informe.read_text(encoding="utf-8"))
 
     def test_rechazo_hades_escala_dificultad_sin_bloquear_y_reintenta(self):
         self.tarea("T-DEM-0001", "completed", dif="sencilla")

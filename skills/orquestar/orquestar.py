@@ -471,6 +471,7 @@ def backlog(root: Path) -> list[dict]:
                     "weight": peso,
                     "depende_de": [str(d).strip() for d in deps if str(d).strip()],
                     "pendiente_de": str(fm.get("pendiente_de") or "").strip(),
+                    "suite_huella_fallo": fm.get("suite_huella_fallo"),
                     "path": f,
                 }
             )
@@ -644,6 +645,10 @@ def estado(root: Path, docs: str = "docs/requirements") -> tuple:
         return ("PASO", "resolver-version", v, rama_actual)
     if mot_arq:
         return ("PASO", "revisar-version", v, rama_actual)
+    if any(i["status"] == "completed" and i["suite_huella_fallo"] for i in suyas):
+        _, huella_arq = declaracion(arq.read_text(encoding="utf-8"))
+        if huella_arq != huella_producto(root):
+            return ("PASO", "revisar-version", v, rama_actual)
 
     informe_prod = root / PRODUCTO.format(v=v)
     if _producto_activa(root, v) and not informe_prod.is_file():
@@ -1008,7 +1013,12 @@ def agente(root: Path, rol: str, prompt: str) -> int:
 
 
 def _sellar_y_commitear_informe(
-    root: Path, ruta_informe: Path, mensaje_commit: str, extras: list[Path] | None = None
+    root: Path,
+    ruta_informe: Path,
+    mensaje_commit: str,
+    extras: list[Path] | None = None,
+    *,
+    renovar_huella: bool = False,
 ) -> str:
     """Asegura huella de producto en el informe de Hades y realiza commit directo desde Python."""
     if not ruta_informe.is_file():
@@ -1018,9 +1028,13 @@ def _sellar_y_commitear_informe(
     if not veredicto:
         return ""
     huella = huella_producto(root)
-    if not huella_existente:
+    if not huella_existente or (renovar_huella and huella_existente != huella):
         lineas = texto.splitlines()
-        lineas.insert(1, f"Producto revisado: {huella}")
+        sello = f"Producto revisado: {huella}"
+        if len(lineas) > 1 and lineas[1].strip().startswith("Producto revisado:"):
+            lineas[1] = sello
+        else:
+            lineas.insert(1, sello)
         ruta_informe.write_text("\n".join(lineas) + "\n", encoding="utf-8")
     if (root / ".git").exists():
         rutas_git = [str(ruta_informe.relative_to(root))]
@@ -1153,53 +1167,75 @@ def _procesar_rechazo_version(root: Path, version: str, arq_path: Path) -> tuple
     return False, "", creados
 
 
+def _dictamen_explicito(texto: str) -> bool:
+    cabecera = texto.lstrip().partition("\n")[0].strip()
+    return re.fullmatch(r"\*\*Veredicto:\*\*[ \t]+(?:APROBADO|RECHAZADO)", cabecera, re.I) is not None
+
+
 def _ejecutar_revision_directa(
     root: Path, paso: str, arg: str | None, rama: str, cmd_override: str | None = None
 ) -> tuple[str, dict]:
     """Invoca directamente a Hades desde Python sin agente secretario intermedio."""
     version_dir = get_active_version_dir()
     skills_dir = (version_dir / "skills").resolve()
+    renovar_huella = paso == "revisar-version"
     if paso == "revisar-plataforma":
         destino = root / "docs/requirements/platform_review.md"
         prompt = (
             f'Lee "{skills_dir}/review-design/SKILL.md" y revisa `docs/requirements/platform_plan.md` '
-            f"frente a `docs/requirements/requirements.md`. Escribe el informe en `{destino.relative_to(root).as_posix()}`."
+            "frente a `docs/requirements/requirements.md`."
         )
         msg = "docs(review): registrar revision de plataforma de Hades"
     elif paso == "revisar-tarea":
         destino = root / f"docs/review/code_reviews/{arg}-code-review.md"
         ficha = fichero_de(root, arg)
+        renovar_huella = bool(frontmatter(ficha).get("suite_huella_fallo"))
         rel_ficha = ficha.relative_to(root).as_posix() if ficha else arg
-        prompt = (
-            f'Lee "{skills_dir}/review-code/SKILL.md" y revisa los cambios de `{arg}` (`{rel_ficha}`). '
-            f"Escribe el informe conciso en `{destino.relative_to(root).as_posix()}` empezando con `**Veredicto:** APROBADO` o `**Veredicto:** RECHAZADO`."
-        )
+        prompt = f'Lee "{skills_dir}/review-code/SKILL.md" y revisa los cambios de `{arg}` (`{rel_ficha}`). '
         msg = f"docs(review): [{arg}] - registrar revision de codigo de Hades"
     else:  # revisar-version
         destino = root / f"docs/review/versions/{arg}-arquitectura.md"
         prompt = (
             f'Lee "{skills_dir}/review-code/SKILL.md" y revisa transversalmente `git diff main...{rama}` '
-            f"(solo duplicados entre tareas, incoherencias de capas o defectos reales). "
-            f"Escribe el informe en `{destino.relative_to(root).as_posix()}` empezando con `**Veredicto:** APROBADO` o `**Veredicto:** RECHAZADO`."
+            "(solo duplicados entre tareas, incoherencias de capas o defectos reales)."
         )
         msg = f"docs(review): revisar-version {arg}"
 
     bytes_antes = destino.read_bytes() if destino.is_file() else None
-    mandato = construir_prompt_agente(root, "hades", prompt)
-    codigo, m, salida = _invocar_con_reservas(root, "hades", paso, arg or "", mandato, cmd_override=cmd_override)
+    requiere_dictamen_nuevo = renovar_huella and bytes_antes is not None
+    with contextlib.ExitStack() as pila:
+        destino_nuevo = destino
+        if requiere_dictamen_nuevo:
+            temporal = pila.enter_context(tempfile.TemporaryDirectory(prefix=".adevv-revision-", dir=destino.parent))
+            destino_nuevo = Path(temporal) / destino.name
+        mandato = construir_prompt_agente(
+            root,
+            "hades",
+            f"{prompt.rstrip()} Escribe el informe en `{destino_nuevo.relative_to(root).as_posix()}` "
+            "empezando con `**Veredicto:** APROBADO` o `**Veredicto:** RECHAZADO`.",
+        )
+        codigo, m, salida = _invocar_con_reservas(root, "hades", paso, arg or "", mandato, cmd_override=cmd_override)
+        archivo_cambio = destino_nuevo.is_file() and destino_nuevo.read_bytes() != bytes_antes
+        if destino_nuevo != destino and destino_nuevo.is_file():
+            informe_nuevo = destino_nuevo.read_text(encoding="utf-8", errors="replace")
+            archivo_cambio = codigo == 0 and not m.get("sin_cuota") and _dictamen_explicito(informe_nuevo)
+            if archivo_cambio:
+                destino.write_text(informe_nuevo, encoding="utf-8")
     m["codigo"] = codigo
     m["cola_salida"] = (salida or "").strip()[-500:]
     if m.get("sin_cuota"):
         return "CUOTA", m
 
-    v_out, _ = declaracion(salida) if salida else ("", None)
-    archivo_cambio = destino.is_file() and destino.read_bytes() != bytes_antes
+    if requiere_dictamen_nuevo:
+        dictamen_salida = codigo == 0 and _dictamen_explicito(salida or "")
+    else:
+        dictamen_salida = bool(salida and declaracion(salida)[0])
     if not archivo_cambio:
-        if v_out:
+        if dictamen_salida:
             destino.parent.mkdir(parents=True, exist_ok=True)
             destino.write_text(salida.strip() + "\n", encoding="utf-8")
             archivo_cambio = True
-        elif codigo != 0:
+        elif codigo != 0 or renovar_huella:
             registrar(
                 root,
                 {
@@ -1216,7 +1252,7 @@ def _ejecutar_revision_directa(
             return "SIN_PROGRESO", m
 
     extras = [_asegurar_revision_version(root, str(arg))] if paso == "revisar-version" and arg else []
-    veredicto = _sellar_y_commitear_informe(root, destino, msg, extras=extras)
+    veredicto = _sellar_y_commitear_informe(root, destino, msg, extras=extras, renovar_huella=renovar_huella)
     registrar(
         root,
         {
@@ -1742,15 +1778,19 @@ def _registrar_fallo_suite(root: Path, version: str, comando: str, codigo: int, 
         "updated_at": hoy,
         "suite_dificultad": dificultad,
         "suite_intentos": intentos,
+        "suite_huella_fallo": huella,
     }
     cabecera, separador, cuerpo = texto.partition("\n---\n")
     lineas = [linea for linea in cabecera.splitlines() if linea.partition(":")[0] not in campos]
     lineas.extend(f"{campo}: {valor}" for campo, valor in campos.items())
-    cuerpo = re.sub(r"^## Último fallo de suite\n.*?(?=^## |\Z)", "", cuerpo, flags=re.M | re.S)
+    inicio = "<!-- adevv:suite-cierre:inicio -->"
+    fin = "<!-- adevv:suite-cierre:fin -->"
+    cuerpo = re.sub(rf"^{inicio}\n.*?^{fin}\n?", "", cuerpo, flags=re.M | re.S)
+    comando_md = "\n".join(f"    {linea}" for linea in comando.splitlines())
     detalle = "\n".join(f"    {linea}" for linea in (salida or "(sin salida)").splitlines())
     evidencia = (
-        f"\n\n## Último fallo de suite\n\nComando:\n\n    {comando}\n\n"
-        f"Código: {codigo}. Huella del producto: `{huella}`.\n\n{detalle}\n"
+        f"\n\n{inicio}\n## Último fallo de suite\n\nComando:\n\n{comando_md}\n\n"
+        f"Código: {codigo}. Huella del producto: `{huella}`.\n\n{detalle}\n\n{fin}\n"
     )
     bugs_dir.mkdir(parents=True, exist_ok=True)
     temporal = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=bugs_dir, delete=False)
