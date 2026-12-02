@@ -179,7 +179,9 @@ def _clasificar_hallazgo(titulo: str, cuerpo: str, severidad: str = "") -> dict:
             if icono in bloque:
                 sev = nombre
                 break
-    m_dest = re.search(r"(?:^|[\s(\[*`·])destino\**\s*:\s*\**\s*`?(resolver|registrar|descartar)`?\b", bloque, re.I | re.M)
+    m_dest = re.search(
+        r"(?:^|[\s(\[*`·])destino\**\s*:\s*\**\s*`?(resolver|registrar|descartar)`?\b", bloque, re.I | re.M
+    )
     destino = m_dest.group(1).lower() if m_dest else ""
     m_para = re.search(
         r"(?:^|[\s(\[*`·])(?:para|pendiente_de)\**\s*:\s*\**\s*`?(desarrollador|especificador|humano)`?\b",
@@ -266,8 +268,7 @@ def extraer_hallazgos_version(texto: str) -> list[dict]:
         if en_cerco or linea.startswith(">"):
             continue
         if re.match(r"^[-*]\s+", linea) and (
-            any(ic in linea for ic in _SEVERIDAD_ICONOS)
-            or re.search(r"\b(?:destino|para)\s*:", linea, re.I)
+            any(ic in linea for ic in _SEVERIDAD_ICONOS) or re.search(r"\b(?:destino|para)\s*:", linea, re.I)
         ):
             cuerpo = re.sub(r"^[-*]\s+", "", linea)
             titulo = re.sub(r"\([^)]*\)\s*:?\s*", "", cuerpo).strip()
@@ -356,7 +357,21 @@ def motivo_revision(root, iid, ficha=None, carpetas=None):
         if cambiados and not contexto_ejecucion.toca_superficie_critica(root, cambiados):
             return ""
         return "informe ausente"
-    return motivo_informe(informe)
+    motivo = motivo_informe(informe)
+    if not motivo and ficha and _es_recuperacion_suite(Path(ficha)):
+        _, huella_revisada = declaracion(informe.read_text(encoding="utf-8"))
+        if huella_revisada != huella_producto(root, carpetas=carpetas):
+            return "informe desactualizado para la última reparación de la suite"
+    return motivo
+
+
+def _es_recuperacion_suite(ficha: Path) -> bool:
+    """Reconoce fichas de suite gestionadas por el motor actual."""
+    if not ficha.is_file():
+        return False
+    texto = ficha.read_text(encoding="utf-8", errors="replace")
+    cabecera = re.match(r"^---\s*\n(.*?)\n---", texto, re.S)
+    return bool(cabecera and (load_yaml(cabecera[1]) or {}).get("suite_huella_fallo"))
 
 
 def diagnostico_revision(root, iid, ficha=None, carpetas=None):

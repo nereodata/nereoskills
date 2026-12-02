@@ -2,6 +2,12 @@
 
 Todos los cambios relevantes de este proyecto se documentan en este archivo.
 
+## [1.3.8] - 2026-12-02
+
+### Corregido
+
+- **B-ADV-0057** — Cuando la suite de cierre falla, el orquestador registra el fallo en la versión activa, ejecuta `bug-fix` y vuelve a comprobar la suite. Si el fallo persiste, reabre el mismo bug, conserva los intentos entre lanzamientos y escala la dificultad hasta agotar el límite.
+
 ## [1.3.7] - 2026-11-22
 
 ### Corregido
