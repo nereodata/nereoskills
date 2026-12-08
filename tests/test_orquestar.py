@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -24,7 +25,7 @@ class OrquestadorLigeroTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name).resolve()
         self.escribir("task_config.yaml", 'project:\n  name: Demo\n  prefix: "DEM"\n  version: "v0.1.0"\n')
         for doc in ("requirements.md", "req_analysis.md", "platform_plan.md", "work_plan.md"):
             self.escribir(f"docs/requirements/{doc}", "# ok\n")
@@ -35,6 +36,17 @@ class OrquestadorLigeroTests(unittest.TestCase):
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(texto, encoding="utf-8")
         return p
+
+    def git(self, *args):
+        return subprocess.check_output(["git", *args], cwd=self.root, encoding="utf-8").strip()
+
+    def iniciar_git(self, rama):
+        self.git("init", "-qb", rama)
+        self.git("config", "user.name", "Pruebas")
+        self.git("config", "user.email", "pruebas@example.invalid")
+        self.git("config", "commit.gpgsign", "false")
+        self.git("add", ".")
+        self.git("commit", "-qm", "base")
 
     def tarea(
         self,
@@ -236,12 +248,14 @@ class OrquestadorLigeroTests(unittest.TestCase):
         version = "v0.1.4"
         self.tarea("B-DEM-0007", "completed", version=version)
         self.escribir("docs/review/code_reviews/B-DEM-0007-code-review.md", "**Veredicto:** APROBADO\n")
+        self.escribir("orchestration.json", '{"execution": {"critical_paths": ["suite.py"]}}\n')
         suite = self.escribir("suite.py", "import sys\nprint('fallo de cierre', file=sys.stderr)\nsys.exit(7)\n")
         huella_anterior = motor.huella_producto(self.root)
         revision_version = self.escribir(
             f"docs/review/versions/{version}-arquitectura.md",
             f"**Veredicto:** APROBADO\nProducto revisado: {huella_anterior}\n",
         )
+        self.iniciar_git(f"hotfix/{version}")
         comando = f'"{sys.executable}" suite.py'
         pasos = []
 
@@ -256,10 +270,10 @@ class OrquestadorLigeroTests(unittest.TestCase):
                 self.assertIn("fallo de cierre", evidencia)
                 suite.write_text("print('suite verde')\n", encoding="utf-8")
                 motor.intervencion._actualizar_estado_ficha(ficha, "completed")
+                self.git("commit", "-qm", "reparar suite", "--", suite.name, str(ficha.relative_to(self.root)))
             return 0, {}, "**Veredicto:** APROBADO\n"
 
         with (
-            patch.object(motor, "git", return_value=f"hotfix/{version}"),
             patch.object(motor, "_invocar_con_reservas", side_effect=fake_invocar),
             patch.object(motor, "avisar") as avisar,
         ):
@@ -285,6 +299,8 @@ class OrquestadorLigeroTests(unittest.TestCase):
         self.escribir("docs/review/code_reviews/T-DEM-0001-code-review.md", "**Veredicto:** APROBADO\n")
         self.escribir("docs/review/versions/v0.1-arquitectura.md", "**Veredicto:** APROBADO\n")
         self.escribir("suite.py", "print('fallo persistente')\nraise SystemExit(4)\n")
+        self.escribir("orchestration.json", '{"execution": {"critical_paths": ["app.py"]}}\n')
+        self.iniciar_git("release/v0.1")
         comando = f'"{sys.executable}" suite.py'
         dificultades = []
         revisiones = []
@@ -297,12 +313,14 @@ class OrquestadorLigeroTests(unittest.TestCase):
                 ronda = len(dificultades)
                 self.escribir("app.py", f"VERSION = {ronda}\n")
                 motor.intervencion._actualizar_estado_ficha(ficha, "completed", nota=f"Nota de reparación {ronda}.")
+                rutas = ("app.py", str(ficha.relative_to(self.root)))
+                self.git("add", "--", *rutas)
+                self.git("commit", "-qm", "intentar reparación", "--", *rutas)
             elif paso == "revisar-tarea":
                 revisiones.append(len(dificultades))
             return 0, {}, "**Veredicto:** APROBADO\n"
 
         with (
-            patch.object(motor, "git", return_value="release/v0.1"),
             patch.object(motor, "_invocar_con_reservas", side_effect=fake_invocar),
             patch.object(motor, "avisar") as avisar,
         ):
@@ -548,6 +566,7 @@ class OrquestadorLigeroTests(unittest.TestCase):
         self.escribir("app.py", "V = 1\n")
         self.tarea("T-DEM-0001", "completed")
         self.escribir("docs/review/code_reviews/T-DEM-0001-code-review.md", "**Veredicto:** APROBADO\n")
+        self.iniciar_git("release/v0.1")
         pasos = []
 
         def fake_invocar(root, rol, paso, iid, prompt, cmd_override=None):
@@ -568,12 +587,12 @@ class OrquestadorLigeroTests(unittest.TestCase):
                 return 0, {"modelos": {}, "duracion_s": 1}, "RECHAZADO"
             if paso == "resolver-version":
                 self.escribir("app.py", "V = 2\n")
+                self.git("commit", "-qm", "resolver hallazgo", "--", "app.py")
                 return 0, {"modelos": {}, "duracion_s": 1}, "Resuelto"
             self.escribir("docs/review/versions/v0.1-arquitectura.md", "**Veredicto:** APROBADO\nSin hallazgos.\n")
             return 0, {"modelos": {}, "duracion_s": 1}, "APROBADO"
 
         with (
-            patch.object(motor, "git", return_value="release/v0.1"),
             patch.object(motor, "_invocar_con_reservas", side_effect=fake_invocar),
             patch.object(motor, "avisar"),
         ):
@@ -594,6 +613,7 @@ class OrquestadorLigeroTests(unittest.TestCase):
         self.assertEqual(bugs[0]["status"], "backlog")
         self.assertEqual(bugs[0]["version"], "")
         self.assertIn("Refactorizar helper secundario", bugs[0]["title"])
+        self.assertIn("B-DEM-0001", self.git("ls-tree", "-r", "--name-only", "HEAD"))
 
     def test_revisar_version_escala_con_preguntar_y_reanuda_tras_respuesta(self):
         self.escribir("app.py", "V = 1\n")

@@ -6,11 +6,13 @@ inputs:
   - parent_id: (Opcional) ID de la tarea maestra si es de componente
 outputs:
   - task_id: ID de la tarea generada
+  - branch: Rama activa donde se registró
+  - commit: Hash del commit verificado
 ---
 
 # Skill: Añadir Tarea al Backlog (/task-add)
 
-Crea y registra una nueva tarea de backlog siguiendo el formato Issue-as-Code v3.0.
+Crea y registra una nueva tarea de backlog siguiendo el formato Issue-as-Code v3.0. El alta se completa con un commit en la rama activa, en el worktree actual. Una ficha puede estar asignada a cualquier versión aunque la rama activa corresponda a otra. La ficha llegará a `main` al integrar la rama.
 
 ## 🎯 Qué es una Tarea Padre
 
@@ -42,12 +44,11 @@ Una **tarea padre representa una única capacidad, mejora o cambio que un usuari
 - Establecer fechas `created_at` y `updated_at`.
 
 ### 3. Plantillas de Archivos
-Crear un archivo markdown `[ID]-descripcion-corta.md` en la ruta correspondiente:
+Redacta el Markdown como borrador temporal fuera del árbol de trabajo. Omite `id` del frontmatter y usa `{{ID}}` en el encabezado si necesita mostrar el ID. Conserva los demás campos de la plantilla:
 
 **Para Tarea Maestra (Master):**
 ```markdown
 ---
-id: T-[PRJ]-XXXX
 title: "Título descriptivo"
 type: funcional | despliegue | diseño | tools | infra
 weight: [integer]
@@ -60,7 +61,7 @@ created_at: YYYY-MM-DD
 updated_at: YYYY-MM-DD
 ---
 
-# [ID]: [Título]
+# {{ID}}: [Título]
 
 ## 🎯 Objetivo de Negocio
 [Descripción del valor de negocio]
@@ -75,7 +76,6 @@ updated_at: YYYY-MM-DD
 **Para Tarea Hija:**
 ```markdown
 ---
-id: T-[PRJ]-[COMP]-XXXX
 title: "Título técnico"
 type: feature | enhancement | refactor | technical-debt
 parent_id: T-[PRJ]-XXXX
@@ -87,7 +87,7 @@ created_at: YYYY-MM-DD
 updated_at: YYYY-MM-DD
 ---
 
-# [ID]: [Título]
+# {{ID}}: [Título]
 
 ## 🔗 Tarea Maestra
 - [T-[PRJ]-XXXX: Título Maestros](docs/plan/tasks/T-[PRJ]-XXXX.md)
@@ -98,3 +98,9 @@ updated_at: YYYY-MM-DD
 ## 📋 Criterios de Aceptación (BDD)
 - [ ] **CA-1:** Escenario: [Descripción]
 ```
+
+### 4. Registro en Git
+
+- Ejecuta `adevv alta tarea --ficha RUTA_BORRADOR` desde el proyecto. Para una hija añade `--componente COMP --carpeta RUTA_CONFIGURADA` y declara `parent_id` en el borrador. Añade un `--adjunto RUTA` por cada archivo nuevo que deba viajar con la ficha. El comando los copia a `assets/<ID>/` junto a la ficha e incluye los enlaces.
+- Si la ficha pertenece a una versión concreta, declárala en el borrador y usa `status: planned`. Para dejarla en backlog en cualquier rama, declara `version: ""` y `status: backlog`. Si omites la versión, el comando la infiere de la rama release/hotfix activa.
+- El comando asigna el ID bajo un bloqueo compartido por los worktrees y verifica el commit de la ficha y sus adjuntos. Comunica el ID, la rama y el hash que devuelve. Si falla, comunica el error y conserva el borrador para reintentar. Usa este comando para todas las altas, incluidas las creadas desde otras skills.

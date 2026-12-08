@@ -42,4 +42,4 @@ Los `.feature` y evals no se crean aquí: los crea `/task-dev` en su Subfase A a
 
 ## Salida Esperada
 
-- IDs de tareas maestras (`T-[PRJ]-XXXX`) y, si las hay, hijas (`T-[PRJ]-[COMP]-XXXX`) creadas, agrupadas por versión target (trazabilidad con ramas `release/`).
+- IDs, ramas y hashes devueltos por `/task-add` para cada tarea maestra y cada hija, agrupados por versión objetivo.

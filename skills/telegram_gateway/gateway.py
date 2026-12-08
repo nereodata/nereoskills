@@ -385,15 +385,23 @@ def responder(root, usuario, texto, autorizados):
             return firmar(f"Uso: {comando} <título>")
         if error:
             return firmar(f"Perfil no válido: {error}")
-        argumento = titulo
-        motor.apuntar(root, ALTAS[comando], argumento, str(usuario), perfil)
+        try:
+            solicitud = motor.apuntar(root, ALTAS[comando], titulo, str(usuario), perfil)
+        except (RuntimeError, OSError) as exc:
+            return firmar(f"No se pudo apuntar el alta: {exc}")
         if motor.pid_vivo(root):
-            return firmar(f"Apuntado: «{argumento}». El bucle lo registra al terminar el paso en curso y te avisa.")
-        hechos = motor.ingerir(root)
-        return firmar(
-            "\n".join(f"Registrada {iid}: {t} (backlog, sin versión)." for iid, t in hechos)
-            or "Apuntado; se registrará en el próximo intento."
-        )
+            return firmar(f"Apuntado: «{titulo}». El bucle confirmará el alta cuando se cree el commit.")
+        try:
+            hechos, errores = motor.ingerir(root)
+        except (RuntimeError, OSError, ValueError) as exc:
+            return firmar(f"Alta pendiente en el buzón: {exc}")
+        alta = hechos.pop(solicitud, None)
+        motor.notificar_altas(root, hechos)
+        if alta:
+            return firmar(motor.mensaje_alta(*alta[:2]))
+        if solicitud in errores:
+            return firmar(f"Alta pendiente en el buzón: {errores[solicitud]}")
+        return firmar("Apuntado. La confirmación del commit está pendiente.")
     elif comando in ("/nuevo", "/reset"):
         borrar_sesion(root, usuario)
         return firmar("Hilo de conversación reiniciado.")

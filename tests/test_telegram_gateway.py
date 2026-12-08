@@ -78,10 +78,41 @@ class GatewayTests(unittest.TestCase):
 
     def test_task_without_loop_is_registered_now_without_version(self):
         respuesta = self.responder("/tarea Exportar informe")
-        self.assertEqual(respuesta, motor.firmar("Registrada T-ADV-0003: Exportar informe (backlog, sin versión)."))
+        rama, commit = self.git("branch", "--show-current").strip(), self.git("rev-parse", "HEAD").strip()
+        self.assertEqual(
+            respuesta,
+            motor.firmar(f"Registrada T-ADV-0003 · {rama} · {commit}: Exportar informe (backlog, sin versión)."),
+        )
         fm = motor.frontmatter(self.root / "docs/plan/tasks/T-ADV-0003-exportar-informe.md")
         self.assertEqual((fm["status"], fm["version"]), ("backlog", ""))
         self.assertIn("T-ADV-0003", self.git("log", "-1", "--format=%s"))
+
+    def test_git_fallido_conserva_solicitud_y_reintento_no_duplica_el_commit(self):
+        self.git("config", "commit.gpgsign", "true")
+        self.git("config", "gpg.format", "openpgp")
+        self.git("config", "gpg.program", "adevv-firmante-inexistente")
+        antes = self.git("rev-parse", "HEAD")
+
+        respuesta = self.responder("/bug Fallo pendiente")
+        self.assertIn("Alta pendiente en el buzón", respuesta)
+        self.assertIn("git commit", respuesta)
+        self.assertNotIn("Registrada", respuesta)
+        self.assertEqual(self.git("rev-parse", "HEAD"), antes)
+        self.assertIsNone(motor.fichero_de(self.root, "B-ADV-0001"))
+        buzon = self.root / motor.BUZON
+        solicitud_persistida = buzon.read_bytes()
+
+        self.git("config", "commit.gpgsign", "false")
+        hechos, errores = motor.ingerir(self.root)
+        self.assertFalse(errores)
+        ((alta, _, _),) = hechos.values()
+        self.assertEqual(alta.hash, self.git("rev-parse", "HEAD").strip())
+        self.assertFalse(buzon.exists())
+
+        buzon.write_bytes(solicitud_persistida)
+        self.assertEqual(motor.ingerir(self.root), (hechos, {}))
+        self.assertEqual(alta.hash, self.git("rev-parse", "HEAD").strip())
+        self.assertFalse(buzon.exists())
 
     def test_bug_without_loop_is_registered_now(self):
         self.assertIn("B-ADV-0001", self.responder("/bug@AdevvBot El login falla"))

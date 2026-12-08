@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 from typing import List, Optional, TextIO
 
-from adevv import __version__, migrate, processes, updater
+from adevv import __version__, backlog, migrate, processes, updater
 from adevv.store import (
     get_active_info,
     get_active_version_dir,
@@ -338,6 +338,14 @@ def main_cli(args: Optional[List[str]] = None, out: Optional[TextIO] = None, err
     subparsers.add_parser("telegram", add_help=False, help="despacha el gateway de Telegram")
     subparsers.add_parser("release", add_help=False, help="despacha scripts de gestión de lanzamientos")
     subparsers.add_parser("migrar", help="diagnostica la migración de submódulo .agents a adevv")
+    alta = subparsers.add_parser("alta", help="registra y comitea una ficha en la rama activa")
+    alta.add_argument("tipo", choices=("tarea", "bug"))
+    alta.add_argument("--ficha", required=True, help="borrador Markdown en UTF-8 o - para leer de stdin")
+    alta.add_argument("--adjunto", type=Path, action="append", default=[], help="archivo que se copiará como adjunto")
+    alta.add_argument("--componente", help="sufijo del prefijo de ID para una ficha hija")
+    alta.add_argument("--carpeta", help="carpeta del componente relativa a la raíz del proyecto")
+    pendientes = subparsers.add_parser("fichas-pendientes", help="avisa de fichas de una versión en otros worktrees")
+    pendientes.add_argument("version", help="vX.Y o vX.Y.Z")
 
     if args and args[0] in ("agentes", "agents"):
         res, msg, ver = updater.evaluar_comprobacion_actualizacion(es_instalar=False)
@@ -363,6 +371,31 @@ def main_cli(args: Optional[List[str]] = None, out: Optional[TextIO] = None, err
         return _despachar_script(script_path, ["--metricas", *norm_sub], out_stream, err_stream)
 
     parsed, remaining = parser.parse_known_args(args)
+
+    if parsed.subcommand in ("alta", "fichas-pendientes"):
+        if remaining:
+            parser.error("argumentos no reconocidos: " + " ".join(remaining))
+        try:
+            if parsed.subcommand == "alta":
+                borrador = (
+                    sys.stdin.read() if parsed.ficha == "-" else Path(parsed.ficha).read_text(encoding="utf-8-sig")
+                )
+                with backlog.operacion(Path.cwd()) as altas:
+                    resultado = altas.nueva(
+                        parsed.tipo,
+                        borrador,
+                        adjuntos=parsed.adjunto,
+                        componente=parsed.componente,
+                        carpeta=parsed.carpeta,
+                    )
+                print(resultado, file=out_stream)
+            else:
+                for aviso in backlog.avisos_version(Path.cwd(), parsed.version):
+                    print(aviso, file=out_stream)
+        except (backlog.AltaError, OSError, ValueError) as error:
+            print(f"Error: {error}", file=err_stream)
+            return 1
+        return 0
 
     if parsed.subcommand is not None and parsed.subcommand != "actualizar":
         es_instalar = (parsed.subcommand == "instalar")
