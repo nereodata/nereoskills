@@ -2,6 +2,16 @@
 
 Todos los cambios relevantes de este proyecto se documentan en este archivo.
 
+## [1.3.9] - 2026-12-08
+
+### Corregido
+
+- Las altas de tareas y bugs confirman el ID, la rama y el hash después de verificar el commit de la ficha y sus adjuntos. La numeración se coordina entre worktrees y el buzón de Telegram conserva las solicitudes si falla Git.
+
+### Añadido
+
+- La apertura y el cierre de una versión avisan si quedan fichas de esa versión pendientes de integrar desde otros worktrees.
+
 ## [1.3.8] - 2026-12-02
 
 ### Corregido
