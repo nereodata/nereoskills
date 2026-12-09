@@ -448,9 +448,9 @@ def fichero_de(root: Path, iid: str) -> Path | None:
     return None
 
 
-def backlog(root: Path) -> list[dict]:
+def backlog(root: Path, *, carpetas: tuple[Path, Path] | None = None) -> list[dict]:
     root = Path(root)
-    tasks_dir, bugs_dir = backlog_dirs(root)
+    tasks_dir, bugs_dir = carpetas if carpetas is not None else backlog_dirs(root)
     items = []
     for carpeta, paso_def in ((bugs_dir, "bug-fix"), (tasks_dir, "task-dev")):
         if not carpeta.is_dir():
@@ -580,7 +580,8 @@ def estado(root: Path, docs: str = "docs/requirements") -> tuple:
         if not (docs_dir / "work_plan.md").is_file():
             return ("PASO", "work-plan", None)
 
-    items = backlog(root)
+    carpetas = backlog_dirs(root)
+    items = backlog(root, carpetas=carpetas)
     if (docs_dir / "requirements.md").is_file() and not items:
         return ("PASO", "work-plan", None)
     errs = errores_dependencias(items)
@@ -608,7 +609,7 @@ def estado(root: Path, docs: str = "docs/requirements") -> tuple:
 
     # 1. Revisiones pendientes sobre ítems ya completados (solo superficies críticas o con informe rechazado)
     for item in suyas:
-        if item["status"] == "completed" and not revisada(root, item["id"]):
+        if item["status"] == "completed" and motivo_revision(root, item["id"], item["path"], carpetas):
             return ("PASO", "revisar-tarea", item["id"], rama_actual)
 
     # 2. Siguiente tarea o bug elegible (en curso primero, luego bugs, luego por weight)

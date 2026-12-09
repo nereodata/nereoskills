@@ -103,6 +103,24 @@ class OrquestadorLigeroTests(unittest.TestCase):
             self.assertEqual(est[0], "PARAR")
             self.assertTrue(est[1].startswith("Versión v0.1 terminada."))
 
+    def test_estado_reutiliza_las_rutas_del_backlog_para_revisar(self):
+        primera = self.tarea("B-DEM-0001", "completed")
+        segunda = self.tarea("B-DEM-0002", "completed")
+        ruta_historica = segunda.with_name("ficha-historica.md")
+        segunda.rename(ruta_historica)
+        pendiente = self.tarea("T-DEM-0001")
+        self.escribir("docs/review/code_reviews/B-DEM-0001-code-review.md", "**Veredicto:** APROBADO\n")
+
+        with (
+            patch.object(motor, "git", return_value="release/v0.1"),
+            patch.object(motor, "frontmatter", wraps=motor.frontmatter) as leer_ficha,
+        ):
+            self.assertEqual(motor.estado(self.root), ("PASO", "revisar-tarea", "B-DEM-0002", "release/v0.1"))
+
+        self.assertCountEqual(
+            [lectura.args[0] for lectura in leer_ficha.call_args_list], [primera, ruta_historica, pendiente]
+        )
+
     def test_cache_verificacion_por_huella_producto_ignora_cambios_en_docs_plan_y_review(self):
         self.escribir("app.py", "X = 1\n")
         ejecuciones = []
