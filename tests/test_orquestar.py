@@ -209,6 +209,90 @@ class OrquestadorLigeroTests(unittest.TestCase):
         self.assertEqual(consulta["hades"]["esfuerzo"], "high")
         self.assertFalse(consulta["hades"]["permite_reservas"])
 
+    def test_agente_solo_atribuye_dictamenes_de_la_invocacion_correcta(self):
+        iid = "T-DEM-0044"
+        self.tarea(
+            iid, "completed", extra="perfil: {estricto: true, hades: {harness: agy, model: neon, effort: high}}\n"
+        )
+        informe = self.escribir(f"docs/review/code_reviews/{iid}-code-review.md", "**Veredicto:** APROBADO\n")
+        with (
+            patch.dict(motor.os.environ, ORQUESTAR_ID=iid, ORQUESTAR_PASO="task-dev"),
+            patch.object(motor, "buscar_ejecutable", return_value=None) as buscar,
+            patch.object(motor, "lanzar") as lanzar,
+        ):
+            self.assertEqual(motor.agente(self.root, "hades", "revisa"), 127)
+            lanzar.assert_not_called()
+            self.assertNotIn("veredicto", motor.leer_metricas(self.root)[-1])
+            buscar.return_value = "agy"
+            lanzar.return_value = (1, {}, "**Veredicto:** APROBADO")
+            self.assertEqual(motor.agente(self.root, "hades", "revisa"), 1)
+            self.assertNotIn("veredicto", motor.leer_metricas(self.root)[-1])
+            lanzar.return_value = (0, {}, "")
+            self.assertEqual(motor.agente(self.root, "hades", "revisa"), 0)
+            self.assertNotIn("veredicto", motor.leer_metricas(self.root)[-1])
+
+            def revisar(*args, **kwargs):
+                informe.write_text("**Veredicto:** RECHAZADO\n", encoding="utf-8")
+                return 0, {}, ""
+
+            lanzar.side_effect = revisar
+            self.assertEqual(motor.agente(self.root, "hades", "revisa"), 0)
+            self.assertEqual(motor.leer_metricas(self.root)[-1]["veredicto"], "RECHAZADO")
+
+            def intento_fallido(*args, **kwargs):
+                informe.write_text("**Veredicto:** APROBADO\n", encoding="utf-8")
+                return 1, {}, "HTTP 503"
+
+            lanzar.side_effect = intento_fallido
+            self.assertEqual(motor.agente(self.root, "hades", "revisa"), 1)
+            self.assertEqual(informe.read_text(encoding="utf-8"), "**Veredicto:** RECHAZADO\n")
+            informe.unlink()
+            self.assertEqual(motor.agente(self.root, "hades", "revisa"), 1)
+            self.assertFalse(informe.exists())
+
+    def test_revision_directa_no_sella_un_fallo_ni_un_informe_anterior(self):
+        iid = "T-DEM-0044"
+        self.tarea(iid, "completed", extra="perfil: {estricto: true, harness: agy, model: fijo}\n")
+        anterior = "**Veredicto:** RECHAZADO\n"
+        informe = self.escribir(f"docs/review/code_reviews/{iid}-code-review.md", anterior)
+
+        def fallo_parcial(*args, **kwargs):
+            informe.write_text("**Veredicto:** APROBADO\n", encoding="utf-8")
+            return 1, {}, ""
+
+        with patch.object(motor, "buscar_ejecutable", return_value="agy"), patch.object(motor, "lanzar") as lanzar:
+            for resultado in ((1, {}, "**Veredicto:** APROBADO"), (0, {}, ""), fallo_parcial):
+                lanzar.side_effect = resultado if callable(resultado) else [resultado]
+                estado, _ = motor._ejecutar_revision_directa(self.root, "revisar-tarea", iid, "release/v0.1")
+                self.assertEqual(estado, "SIN_PROGRESO")
+                self.assertNotIn("veredicto", motor.leer_metricas(self.root)[-1])
+                self.assertEqual(informe.read_text(encoding="utf-8"), anterior)
+
+    def test_esfuerzo_no_admitido_y_cuota_previa_no_simulan_una_ejecucion(self):
+        iid = "T-DEM-0044"
+        with (
+            patch.dict(motor.os.environ, ORQUESTAR_ID=iid),
+            patch.object(motor, "buscar_ejecutable", side_effect=lambda exe: exe),
+            patch.object(motor, "lanzar", return_value=(0, {}, "")) as lanzar,
+        ):
+            for arnes in ("gemini", "cursor"):
+                self.tarea(iid, extra=f"perfil: {{estricto: true, harness: {arnes}, model: fijo, effort: high}}\n")
+                self.assertNotEqual(motor.agente(self.root, "hades", "revisa"), 0)
+                evento = motor.leer_metricas(self.root)[-1]
+                self.assertIn("esfuerzo", evento["motivo"])
+                self.assertFalse(evento["perfil_solicitado"]["admite_esfuerzo"])
+                self.assertNotIn("esfuerzo", evento)
+            self.tarea(iid, extra="perfil: {estricto: true, harness: agy, model: fijo, effort: high}\n")
+            with patch.object(motor, "configuraciones_con_cuota", return_value=[]):
+                self.assertEqual(motor.agente(self.root, "hades", "revisa"), 75)
+            eventos = [r for r in motor.leer_metricas(self.root) if r.get("id") == iid and r["codigo"] == 75]
+            self.assertEqual(len(eventos), 1)
+            self.assertIn("cuota", eventos[0]["motivo"])
+            self.assertEqual(eventos[0]["perfil_solicitado"]["modelo"], "fijo")
+            self.assertNotIn("modelo", eventos[0])
+            self.assertEqual(motor.perfiles.consumo_cuotas(self.root)[1], {})
+            lanzar.assert_not_called()
+
     def test_modelos_dificultad_perfil_cuota_y_conmutacion_a_reserva(self):
         cfg = {
             "artemisa": {

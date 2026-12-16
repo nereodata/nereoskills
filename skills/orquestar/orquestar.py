@@ -863,9 +863,13 @@ def _invocar_con_reservas(
     _, cfg_base = perfiles.rol_de(root, paso, dificultad=dif, iid=iid, fichero_fn=fichero_de, rol_explicito=rol)
     solicitado = perfiles.perfil_visible(cfg_base)
     contexto_perfil = {"perfil_solicitado": solicitado} if iid else {}
+
+    def sin_arranque(codigo: int, motivo: str) -> tuple[int, dict, str]:
+        return codigo, {**contexto_perfil, "modelos": {}, "motivo": motivo}, motivo
+
     if cmd_override:
         if cfg_base.get("estricto"):
-            return 1, {**contexto_perfil, "modelos": {}}, "Perfil estricto: no se admite un comando alternativo."
+            return sin_arranque(1, "Perfil estricto: no se admite un comando alternativo.")
         codigo, m, salida = lanzar(cmd_override, root, "custom")
         return codigo, {**m, **contexto_perfil, "arnes": "custom", "modelo": "custom"}, salida
 
@@ -878,9 +882,15 @@ def _invocar_con_reservas(
             if solicitado["estricto"]
             else "Todos los candidatos del rol están en espera de cuota."
         )
-        return 75, {**contexto_perfil, "sin_cuota": True, "modelos": {}}, motivo
+        codigo, datos, _ = sin_arranque(75, motivo)
+        # La espera ya está contabilizada. No renovar el bloqueo de cuota al consultarlo.
+        registrar(
+            root,
+            {**datos, "tipo": "espera_cuota", "fecha": ahora(), "rol": rol, "paso": paso, "id": iid, "codigo": codigo},
+        )
+        return codigo, {**datos, "sin_cuota": True}, motivo
 
-    ultimo_ausente = (1, {**contexto_perfil, "modelos": {}}, "Sin candidatos ejecutables.")
+    ultimo_ausente = sin_arranque(1, "Sin candidatos ejecutables.")
     ultimo_operacional: tuple[int, dict, str] | None = None
     ultimo_cuota: tuple[int, dict, str] | None = None
     ultimo_denegado: tuple[int, dict, str] | None = None
@@ -910,11 +920,15 @@ def _invocar_con_reservas(
             base_comando_agente(harness, "{prompt}") if rol in ("hades", "clio", "cronos") else None
         ) or ARNESES.get(harness)
         if not plantilla:
+            ultimo_ausente = sin_arranque(1, f"Arnés desconocido: {harness}")
+            continue
+        if cand.get("effort") and not perfiles.admite_esfuerzo(harness):
+            ultimo_ausente = sin_arranque(1, f"No se puede indicar el esfuerzo {cand['effort']} en {harness}.")
             continue
         exe = buscar_ejecutable(plantilla[0])
         if not exe:
             registrar_ausencia(root, paso, idx, cand)
-            ultimo_ausente = (127, {**contexto_perfil, "modelos": {}}, f"Arnés ausente: {plantilla[0]}")
+            ultimo_ausente = sin_arranque(127, f"Arnés ausente: {plantilla[0]}")
             continue
 
         if cand is not cfg_base and solicitado["fijado_por_ficha"]:
@@ -959,7 +973,7 @@ def _invocar_con_reservas(
             recuperar_cuota(root, harness, modelo)
             return 0, m, salida
 
-        if _paso_ya_completado_en_disco(root, paso, iid):
+        if rol == "artemisa" and _paso_ya_completado_en_disco(root, paso, iid):
             _volcar_intermedios()
             return 0, m, salida
 
@@ -1009,6 +1023,14 @@ def _invocar_con_reservas(
     return ultimo_ausente
 
 
+def _restaurar_informe(ruta: Path, anterior: bytes | None) -> None:
+    """Un intento fallido no debe dejar un dictamen que libere la siguiente selección."""
+    if anterior is None:
+        ruta.unlink(missing_ok=True)
+    elif not ruta.is_file() or ruta.read_bytes() != anterior:
+        ruta.write_bytes(anterior)
+
+
 def agente(root: Path, rol: str, prompt: str) -> int:
     """Invoca un rol (p. ej. hades) directamente desde CLI y registra sus métricas."""
     root = Path(root)
@@ -1016,12 +1038,19 @@ def agente(root: Path, rol: str, prompt: str) -> int:
     paso = os.environ.get("ORQUESTAR_PASO", "manual")
     iid = os.environ.get("ORQUESTAR_ID", "")
     mandato = construir_prompt_agente(root, rol, prompt)
+    inf = root / "docs" / "review" / "code_reviews" / f"{iid}-code-review.md" if iid and rol == "hades" else None
+    anterior = inf.read_bytes() if inf and inf.is_file() else None
     codigo, m, salida = _invocar_con_reservas(root, rol, paso, iid, mandato)
-    veredicto, _ = declaracion(salida)
-    if not veredicto and iid and rol == "hades":
-        inf = root / "docs" / "review" / "code_reviews" / f"{iid}-code-review.md"
-        if inf.is_file():
-            veredicto, _ = declaracion(inf.read_text(encoding="utf-8", errors="replace"))
+    veredicto = None
+    if codigo != 0 or m.get("sin_cuota"):
+        if inf:
+            _restaurar_informe(inf, anterior)
+    else:
+        veredicto, _ = declaracion(salida)
+        if not veredicto and inf and inf.is_file():
+            actual = inf.read_bytes()
+            if actual != anterior:
+                veredicto, _ = declaracion(actual.decode("utf-8", errors="replace"))
     if not m.get("sin_cuota"):
         registrar(
             root,
@@ -1222,19 +1251,22 @@ def _ejecutar_revision_directa(
                 destino.write_text(informe_nuevo, encoding="utf-8")
     m["codigo"] = codigo
     m["cola_salida"] = (salida or "").strip()[-500:]
+    if codigo != 0 or m.get("sin_cuota"):
+        _restaurar_informe(destino, bytes_antes)
+        archivo_cambio = False
     if m.get("sin_cuota"):
         return "CUOTA", m
 
     if requiere_dictamen_nuevo:
         dictamen_salida = codigo == 0 and _dictamen_explicito(salida or "")
     else:
-        dictamen_salida = bool(salida and declaracion(salida)[0])
+        dictamen_salida = codigo == 0 and bool(salida and declaracion(salida)[0])
     if not archivo_cambio:
         if dictamen_salida:
             destino.parent.mkdir(parents=True, exist_ok=True)
             destino.write_text(salida.strip() + "\n", encoding="utf-8")
             archivo_cambio = True
-        elif codigo != 0 or renovar_huella:
+        else:
             registrar(
                 root,
                 {

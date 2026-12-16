@@ -27,7 +27,7 @@ def _clasificar_linea_comandos(cmdline: str) -> Optional[str]:
         return "gateway"
 
     if "orquestar.py" in cmd_lower or "adevv orquestar" in cmd_lower:
-        subcomandos_no_bucle = ["--estado", "--verificar", "--agente", "--parar", "--aviso-prueba"]
+        subcomandos_no_bucle = ["--estado", "--verificar", "--agente", "--perfil-ficha", "--parar", "--aviso-prueba"]
         for sub in subcomandos_no_bucle:
             if sub in cmd_lower:
                 return "otro"
@@ -57,7 +57,9 @@ def _inferir_cwd_proceso(pid: int, cmd: str) -> Optional[str]:
     if match_cwd:
         return match_cwd.group(1).rstrip("/\\")
 
-    match_script_win = re.search(r'["\']?([A-Za-z]:\\[^"\'\r\n]+?)\\(?:\.agents[\\/])?(?:skills|workflows)[\\/]', cmd, re.IGNORECASE)
+    match_script_win = re.search(
+        r'["\']?([A-Za-z]:\\[^"\'\r\n]+?)\\(?:\.agents[\\/])?(?:skills|workflows)[\\/]', cmd, re.IGNORECASE
+    )
     if match_script_win:
         return match_script_win.group(1).rstrip("/\\")
 

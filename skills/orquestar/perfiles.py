@@ -164,12 +164,17 @@ def rol_de(
     return rol, elegido
 
 
+def admite_esfuerzo(harness: str) -> bool:
+    return harness in ("codex", "claude", "agy")
+
+
 def perfil_visible(cfg: dict) -> dict:
     """Describe el perfil resuelto sin exponer argumentos ni configuración privada."""
     return {
         "arnes": cfg.get("harness", "agy"),
         "modelo": cfg.get("model") or "predeterminado",
         "esfuerzo": cfg.get("effort"),
+        "admite_esfuerzo": admite_esfuerzo(cfg.get("harness", "agy")),
         "fijado_por_ficha": bool(cfg.get("fijado_por_ficha")),
         "estricto": bool(cfg.get("estricto")),
         "permite_reservas": not bool(cfg.get("estricto")),
