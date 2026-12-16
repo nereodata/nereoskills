@@ -1,8 +1,9 @@
-"""T-ADV-0045. Lanzadores simulados y entregas sobre repositorios Git locales."""
+"""Permisos de los lanzadores y entregas sobre repositorios Git locales."""
 
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -202,6 +203,64 @@ class EntregaTests(unittest.TestCase):
 
 
 class PermisosTests(unittest.TestCase):
+    def test_sandbox_nativo_de_codex_solo_en_windows(self):
+        for sistema in ("nt", "posix"):
+            for sesion in (None, "sesion"):
+                with self.subTest(sistema=sistema, sesion=sesion), patch.object(os, "name", sistema):
+                    cmd = motor.base_comando_agente("codex", "revisa", sesion)
+                    self.assertIn("--ignore-user-config", cmd)
+                    self.assertIn("--ignore-rules", cmd)
+                    self.assertEqual(cmd[-1], "-")
+                    opciones = [arg for arg in cmd if arg.startswith("windows.sandbox=")]
+                    self.assertEqual(opciones, ['windows.sandbox="elevated"'] if sistema == "nt" else [])
+
+    @unittest.skipUnless(os.name == "nt" and shutil.which("codex.exe"), "Requiere Codex CLI en Windows")
+    def test_codex_windows_permisos_efectivos_al_iniciar_y_reanudar(self):
+        # La CLI registra el contexto antes de intentar contactar al proveedor ficticio.
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            root = home / "proyecto"
+            root.mkdir()
+            env = dict(os.environ, CODEX_HOME=tmp)
+            env.pop("CODEX_WINDOWS_REGISTERED_CORE", None)
+            subprocess.run(["git", "init", "-q"], cwd=root, env=env, check=True)
+            sesion = None
+            for turno in (1, 2):
+                cmd = motor.base_comando_agente("codex", "prueba", sesion)
+                cmd[0] = shutil.which("codex.exe")
+                cmd[-1:-1] = [
+                    "-c",
+                    "features.plugins=false",
+                    "-c",
+                    "features.apps=false",
+                    "-c",
+                    "analytics.enabled=false",
+                    "-c",
+                    'model_provider="simulado"',
+                    "-c",
+                    'model_providers.simulado={name="Local",base_url="sin-red://prueba/v1",wire_api="responses",'
+                    "request_max_retries=0,stream_max_retries=0}",
+                    "-m",
+                    "prueba",
+                ]
+                resultado = subprocess.run(
+                    cmd, cwd=root, env=env, input="prueba", capture_output=True, encoding="utf-8", timeout=20
+                )
+                eventos = [json.loads(linea) for linea in resultado.stdout.splitlines()]
+                hilos = [e["thread_id"] for e in eventos if e["type"] == "thread.started"]
+                self.assertEqual(len(hilos), 1, resultado.stderr)
+                if sesion:
+                    self.assertEqual(hilos[0], sesion)
+                sesion = hilos[0]
+                (registro,) = (home / "sessions").rglob("*.jsonl")
+                entradas = map(json.loads, registro.read_text(encoding="utf-8").splitlines())
+                contextos = [e["payload"] for e in entradas if e["type"] == "turn_context"]
+                self.assertEqual(len(contextos), turno)
+                contexto = contextos[-1]
+                self.assertEqual(contexto["sandbox_policy"]["type"], "workspace-write")
+                self.assertFalse(contexto["sandbox_policy"]["network_access"])
+                self.assertEqual(contexto["approval_policy"], "never")
+
     def test_evento_final_fallido_no_se_convierte_en_exito_por_el_codigo_de_salida(self):
         with tempfile.TemporaryDirectory() as tmp:
             cmd = [sys.executable, "-c", """print('{"type":"turn.failed"}')"""]

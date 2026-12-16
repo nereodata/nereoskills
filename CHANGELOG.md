@@ -4,6 +4,12 @@ Todos los cambios relevantes de este proyecto se documentan en este archivo.
 
 ## [Sin publicar]
 
+## [1.3.12] - 2026-12-16
+
+### Corregido
+
+- **B-ADV-0059**. En Windows, Codex podía iniciar o reanudar una sesión en modo de solo lectura y bloquear el trabajo de Artemisa. Adevv selecciona explícitamente el sandbox de Windows para mantener `workspace-write` sin cargar la configuración personal. Los comandos del agente siguen sin acceso a la red.
+
 ## [1.3.11] - 2026-12-16
 
 ### Seguridad

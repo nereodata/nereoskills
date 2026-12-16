@@ -21,7 +21,7 @@ Desde la 1.3.11 el motor entrega las instrucciones al agente junto con su mandat
 
 | Lanzador | Política |
 | --- | --- |
-| Codex | `workspace-write`, sin aprobaciones interactivas y sin red para los comandos del sandbox. |
+| Codex | `workspace-write`, sin aprobaciones interactivas y sin red para los comandos del sandbox. En Windows, Adevv indica `windows.sandbox="elevated"` al iniciar y reanudar para conservar la escritura sin cargar la configuración personal. |
 | Antigravity (`agy`) | `--sandbox` con reglas de sesión que deniegan ejecución fuera del sandbox, MCP y escritura en Git. |
 | Claude Code | `--restricted` y `dontAsk`, con herramientas de consulta y edición de archivos. No dispone de terminal para ejecutar pruebas. |
 | Gemini CLI y Cursor | Sin política de aislamiento implementada. El motor informa del bloqueo o prueba una reserva compatible si el perfil lo permite. |
