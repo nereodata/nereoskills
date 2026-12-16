@@ -1,0 +1,245 @@
+"""T-ADV-0045. Lanzadores simulados y entregas sobre repositorios Git locales."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from adevv import entrega
+from tests.test_orquestar import motor
+
+
+class EntregaTests(unittest.TestCase):
+    iid = "T-DEM-0045"
+    rama = "hotfix/v1.3.11"
+
+    def setUp(self):
+        temporal = tempfile.TemporaryDirectory()
+        self.addCleanup(temporal.cleanup)
+        self.root = Path(temporal.name).resolve()
+        self.ficha = self.root / f"docs/plan/tasks/{self.iid}.md"
+        self.ficha.parent.mkdir(parents=True)
+        self.ficha.write_text(
+            f"---\nid: {self.iid}\nversion: v1.3.11\nstatus: planned\ntitle: Entrega segura\n---\n", encoding="utf-8"
+        )
+        (self.root / "task_config.yaml").write_text("project:\n  version: v1.3.11\n", encoding="utf-8")
+        self.git("init", "-qb", self.rama)
+        self.git("config", "user.name", "Pruebas")
+        self.git("config", "user.email", "test@example.invalid")
+        self.git("config", "commit.gpgsign", "false")
+        self.git("add", ".")
+        self.git("commit", "-qm", "base")
+        motor.excluir(self.root)
+        self.inicial = self.git("rev-parse", "HEAD")
+
+    def git(self, *args):
+        return subprocess.check_output(["git", *args], cwd=self.root, encoding="utf-8").strip()
+
+    def ejecutar(self, editar):
+        with patch.object(motor, "_invocar_con_reservas", side_effect=editar), patch.object(motor, "avisar"):
+            return motor.bucle(self.root, max_pasos=1, espera_max=0, reintentos_arnes=0)
+
+    def terminar(self, *args):
+        motor.intervencion._actualizar_estado_ficha(self.ficha, "completed")
+        (self.root / "archivo [1].txt").write_text("listo\n", encoding="utf-8")
+        return 0, {}, "Listo"
+
+    def test_solo_el_motor_confirma_y_verifica_el_commit(self):
+        def editar(root, rol, paso, iid, prompt):
+            self.assertEqual((rol, paso, iid), ("artemisa", "task-dev", self.iid))
+            self.assertIn("sin preparar", prompt)
+            self.assertEqual(self.git("rev-parse", "HEAD"), self.inicial)
+            return self.terminar()
+
+        self.assertEqual(self.ejecutar(editar), 0)
+        self.assertEqual(self.git("rev-parse", "HEAD^"), self.inicial)
+        self.assertIn(self.iid, self.git("log", "-1", "--format=%s"))
+        self.assertEqual(self.git("show", "HEAD:archivo [1].txt"), "listo")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertEqual(motor.leer_metricas(self.root)[-1]["commit"], self.git("rev-parse", "HEAD"))
+
+    def test_cambios_previos_no_se_incluyen_ni_se_lanza_el_agente(self):
+        (self.root / "mio").write_text("usuario", encoding="utf-8")
+        for preparado in (False, True):
+            if preparado:
+                self.git("add", "mio")
+            antes = self.git("status", "--porcelain")
+            self.assertEqual(self.ejecutar(AssertionError("no lanzar")), 1)
+            self.assertEqual(self.git("status", "--porcelain"), antes)
+            self.assertEqual(self.git("rev-parse", "HEAD"), self.inicial)
+
+    def test_commit_usa_el_contenido_validado_si_hay_una_edicion_tardia(self):
+        ejecutar_git = entrega._git
+
+        def simular_edicion(root, operacion, *args, **kwargs):
+            if operacion == "commit":
+                (root / "archivo [1].txt").write_text("edición posterior", encoding="utf-8")
+            return ejecutar_git(root, operacion, *args, **kwargs)
+
+        with patch.object(entrega, "_git", side_effect=simular_edicion):
+            self.assertEqual(self.ejecutar(self.terminar), 1)
+        self.assertEqual(self.git("show", "HEAD:archivo [1].txt"), "listo")
+        self.assertEqual((self.root / "archivo [1].txt").read_text(encoding="utf-8"), "edición posterior")
+
+    def test_timeout_con_ediciones_no_confirma_ni_deja_cerrada_la_ficha(self):
+        def editar(*args):
+            self.terminar()
+            return 124, {}, "interrumpido"
+
+        self.assertEqual(self.ejecutar(editar), 1)
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.inicial)
+        self.assertTrue((self.root / "archivo [1].txt").exists())
+        self.assertEqual(motor.frontmatter(self.ficha)["status"], "in_progress")
+
+    def test_no_confirma_en_otra_rama(self):
+        def editar(*args):
+            self.git("switch", "-qc", "otra")
+            return self.terminar()
+
+        self.assertEqual(self.ejecutar(editar), 1)
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.inicial)
+        self.assertEqual(self.git("branch", "--show-current"), "otra")
+
+    def test_deniega_secretos_y_cambios_ajenos_a_la_ficha(self):
+        ref = entrega.iniciar(self.root, self.rama)
+        for ruta in (self.root / ".env.local", self.ficha.with_name("otra.md"), self.root / "secreto.pem"):
+            ruta.write_text("dato de prueba", encoding="utf-8")
+            with self.assertRaises(entrega.EntregaError):
+                entrega.confirmar(self.root, ref, "prueba", ficha=self.ficha, carpetas=(self.ficha.parent,))
+            self.assertEqual(self.git("diff", "--cached", "--name-only"), "")
+            ruta.unlink()
+        with self.assertRaises(entrega.EntregaError):
+            entrega.comprobar_ruta(self.root, self.root / ".." / "externo")
+
+    def test_fallo_git_conserva_ediciones_y_no_declara_exito(self):
+        self.git("config", "user.name", "")
+        self.assertEqual(self.ejecutar(self.terminar), 1)
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.inicial)
+        self.assertEqual(motor.frontmatter(self.ficha)["status"], "in_progress")
+        self.assertTrue((self.root / "archivo [1].txt").exists())
+        self.assertEqual(self.git("diff", "--cached", "--name-only"), "")
+
+    def test_revision_no_confirmada_no_libera_el_cierre_al_reiniciar(self):
+        self.terminar()
+        informe = self.root / f"docs/review/code_reviews/{self.iid}-code-review.md"
+        informe.parent.mkdir(parents=True)
+        informe.write_text("**Veredicto:** APROBADO\n", encoding="utf-8")
+        self.git("add", ".")
+        self.git("commit", "-qm", "terminar ficha")
+        self.git("config", "user.name", "")
+        self.assertEqual(self.ejecutar(lambda *args: (0, {}, "**Veredicto:** APROBADO")), 1)
+        carpeta = self.root / "docs/review/versions"
+        self.assertFalse((carpeta / "v1.3.11-arquitectura.md").exists())
+        self.assertEqual(len(list(carpeta.glob("*.pendiente"))), 1)
+        self.assertEqual(self.git("diff", "--cached", "--name-only"), "")
+        self.assertEqual(self.ejecutar(AssertionError("no relanzar con ediciones pendientes")), 1)
+
+    def test_revision_ignorada_por_git_no_libera_el_cierre(self):
+        (self.root / ".gitignore").write_text("docs/review/versions/\n", encoding="utf-8")
+        self.git("add", ".gitignore")
+        self.git("commit", "-qm", "ignorar informes")
+        referencia = self.git("rev-parse", "HEAD")
+        with patch.object(motor, "_invocar_con_reservas", return_value=(0, {}, "**Veredicto:** APROBADO")):
+            with self.assertRaisesRegex(entrega.EntregaError, "ignorada"):
+                motor._ejecutar_revision_directa(self.root, "revisar-version", "v1.3.11", self.rama)
+        self.assertEqual(self.git("rev-parse", "HEAD"), referencia)
+        self.assertFalse((self.root / "docs/review/versions/v1.3.11-arquitectura.md").exists())
+
+    def test_apertura_con_version_alineada_no_necesita_ediciones(self):
+        self.git("branch", "-m", "main")
+        self.assertEqual(self.ejecutar(lambda *args: (0, {}, "Manifiestos alineados")), 0)
+        self.assertEqual(self.git("branch", "--show-current"), self.rama)
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.inicial)
+
+    def test_inicializacion_con_indice_del_usuario_no_absorbe_sus_archivos(self):
+        (self.root / "task_config.yaml").unlink()
+        requisitos = self.root / "docs/requirements/requirements.md"
+        requisitos.parent.mkdir(parents=True)
+        requisitos.write_text("Requisitos", encoding="utf-8")
+        self.git("add", ".")
+        indice = self.git("write-tree")
+        with self.assertRaisesRegex(SystemExit, "cambios previos"):
+            motor.validar_lanzamiento_bucle(self.root)
+        self.assertEqual(self.git("write-tree"), indice)
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.inicial)
+
+    def test_requisitos_iniciales_y_crlf_sin_configuracion_personal(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1"),
+        ):
+            root = Path(tmp).resolve()
+            requisitos = root / "docs/requirements/requirements.md"
+            requisitos.parent.mkdir(parents=True)
+            requisitos.write_bytes(b"Inicio\r\n")
+            motor.validar_lanzamiento_bucle(root)
+            self.root = root
+            self.git("config", "user.name", "Test")
+            self.git("config", "user.email", "test@example.invalid")
+
+            def editar(*args):
+                requisitos.with_name("req_analysis.md").write_bytes(b"Analisis\r\n")
+                return 0, {}, "ok"
+
+            self.assertEqual(self.ejecutar(editar), 0)
+            self.assertEqual(self.git("status", "--porcelain"), "")
+            self.assertEqual(self.git("show", "HEAD:docs/requirements/req_analysis.md"), "Analisis")
+
+    def test_validacion_roja_impide_el_commit(self):
+        def editar(*args):
+            (self.root / "error.py").write_text("def roto(\n", encoding="utf-8")
+            return self.terminar()
+
+        with patch.object(entrega.shutil, "which", return_value="ruff"):
+            self.assertEqual(self.ejecutar(editar), 1)
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.inicial)
+        self.assertEqual(motor.frontmatter(self.ficha)["status"], "in_progress")
+        self.assertTrue((self.root / "error.py").exists())
+
+
+class PermisosTests(unittest.TestCase):
+    def test_evento_final_fallido_no_se_convierte_en_exito_por_el_codigo_de_salida(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cmd = [sys.executable, "-c", """print('{"type":"turn.failed"}')"""]
+            codigo, datos, _ = motor.lanzar(cmd, Path(tmp), "codex")
+            self.assertNotEqual(codigo, 0)
+            self.assertTrue(datos["error"])
+
+    def test_plantillas_y_reanudacion_sin_permisos_generales(self):
+        for sesion in (None, "sesion"):
+            for arnes in ("codex", "claude", "agy"):
+                cmd = motor.base_comando_agente(arnes, "revisa", sesion)
+                self.assertFalse(any("dangerously" in arg or arg in ("--force", "--yolo") for arg in cmd))
+                if arnes == "codex":
+                    self.assertIn('approval_policy="never"', cmd)
+                    self.assertIn('sandbox_mode="workspace-write"' if sesion else "workspace-write", cmd)
+                    self.assertIn("sandbox_workspace_write.network_access=false", cmd)
+                elif arnes == "claude":
+                    self.assertIn("--restricted", cmd)
+                    self.assertIn("dontAsk", cmd)
+                    self.assertNotIn("Bash", cmd[cmd.index("--tools") + 1])
+                else:
+                    self.assertIn("--sandbox", cmd)
+                    self.assertIn("unsandboxed(*)", json.loads(cmd[cmd.index("--settings") + 1])["permissions"]["deny"])
+
+    def test_reserva_y_agente_manual_usan_el_mismo_aislamiento(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            perfil = {"harness": "cursor", "reserva": [{"harness": "codex", "model": "fijo"}]}
+            (root / "orchestration.json").write_text(json.dumps({"artemisa": perfil}), encoding="utf-8")
+            with (
+                patch.dict(os.environ, ORQUESTAR_ID=""),
+                patch.object(motor, "buscar_ejecutable", side_effect=lambda exe: exe),
+                patch.object(motor, "lanzar", return_value=(0, {}, "ok")) as lanzar,
+            ):
+                self.assertEqual(motor.agente(root, "artemisa", "haz"), 0)
+                lanzar.assert_called_once()
+                self.assertIn("workspace-write", lanzar.call_args.args[0])
+                perfil["estricto"] = True
+                (root / "orchestration.json").write_text(json.dumps({"artemisa": perfil}), encoding="utf-8")
+                self.assertNotEqual(motor.agente(root, "artemisa", "haz"), 0)
+                lanzar.assert_called_once()

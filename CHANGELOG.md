@@ -4,6 +4,13 @@ Todos los cambios relevantes de este proyecto se documentan en este archivo.
 
 ## [Sin publicar]
 
+## [1.3.11] - 2026-12-16
+
+### Seguridad
+
+- **T-ADV-0045**. Los agentes de desarrollo y revisión usan permisos restringidos. El motor valida las ediciones y crea el commit local de cada paso. Consulta la [guía de permisos y recuperación](docs/orquestacion.md#permisos-y-commits-del-bucle).
+- Codex usa `workspace-write`, Antigravity activa su sandbox y Claude Code trabaja con herramientas de archivos sin terminal. Gemini CLI y Cursor quedan deshabilitados hasta contar con una política de aislamiento compatible.
+
 ## [1.3.10] - 2026-12-16
 
 ### Corregido

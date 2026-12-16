@@ -437,7 +437,6 @@ class OrquestadorLigeroTests(unittest.TestCase):
                 self.assertIn("fallo de cierre", evidencia)
                 suite.write_text("print('suite verde')\n", encoding="utf-8")
                 motor.intervencion._actualizar_estado_ficha(ficha, "completed")
-                self.git("commit", "-qm", "reparar suite", "--", suite.name, str(ficha.relative_to(self.root)))
             return 0, {}, "**Veredicto:** APROBADO\n"
 
         with (
@@ -480,9 +479,6 @@ class OrquestadorLigeroTests(unittest.TestCase):
                 ronda = len(dificultades)
                 self.escribir("app.py", f"VERSION = {ronda}\n")
                 motor.intervencion._actualizar_estado_ficha(ficha, "completed", nota=f"Nota de reparación {ronda}.")
-                rutas = ("app.py", str(ficha.relative_to(self.root)))
-                self.git("add", "--", *rutas)
-                self.git("commit", "-qm", "intentar reparación", "--", *rutas)
             elif paso == "revisar-tarea":
                 revisiones.append(len(dificultades))
             return 0, {}, "**Veredicto:** APROBADO\n"
@@ -754,7 +750,6 @@ class OrquestadorLigeroTests(unittest.TestCase):
                 return 0, {"modelos": {}, "duracion_s": 1}, "RECHAZADO"
             if paso == "resolver-version":
                 self.escribir("app.py", "V = 2\n")
-                self.git("commit", "-qm", "resolver hallazgo", "--", "app.py")
                 return 0, {"modelos": {}, "duracion_s": 1}, "Resuelto"
             self.escribir("docs/review/versions/v0.1-arquitectura.md", "**Veredicto:** APROBADO\nSin hallazgos.\n")
             return 0, {"modelos": {}, "duracion_s": 1}, "APROBADO"
@@ -1083,8 +1078,10 @@ class OrquestadorLigeroTests(unittest.TestCase):
             any(f.get("arnes") == "codex" and f.get("codigo") == 124 and f.get("inactividad") for f in filas)
         )
 
-        # Si el agente colgado ya dejó la ficha en status: completed antes del timeout, no relanza la reserva
+        # Una entrega parcial detiene las reservas sin convertir un timeout en éxito.
         intentos.clear()
+        self.iniciar_git("release/v0.1")
+        motor.excluir(self.root)
 
         def fake_lanzar_completada(cmd_arg, root_arg, harness_arg, **kw):
             intentos.append(harness_arg)
@@ -1096,7 +1093,7 @@ class OrquestadorLigeroTests(unittest.TestCase):
             patch.object(motor, "lanzar", side_effect=fake_lanzar_completada),
         ):
             cod_ok, _, _ = motor._invocar_con_reservas(self.root, "artemisa", "task-dev", "T-DEM-0001", "haz T1")
-        self.assertEqual(cod_ok, 0)
+        self.assertEqual(cod_ok, 124)
         self.assertEqual(intentos, ["codex"])
 
     def test_cuota_sin_hora_usa_sondeo_300s_configurable_y_formato_compuesto_hms(self):

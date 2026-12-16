@@ -7,7 +7,7 @@ description: Inicializa un nuevo bloque funcional creando la rama release y actu
 
 Esta skill formaliza la apertura de un nuevo bloque funcional (release), creando la rama de trabajo y sincronizando la versión target en todos los manifiestos del monorepo.
 
-> **Modo orquestado** (invocada desde `/orquestar`): la versión target es la indicada, sin preguntar. Si no hay releases previas (sin tags), no se exige que `main` esté en un tag; tampoco si desde el último tag `main` solo tiene commits de planificación (`docs(plan)`, p. ej. de `aplicar-producto`).
+> **Modo orquestado** (invocada desde `/orquestar`): actualiza exclusivamente los manifiestos del paso 4 con la versión indicada. El motor crea la rama y confirma los cambios. Los demás pasos de Git corresponden al uso interactivo.
 
 ## Pasos de la Skill
 

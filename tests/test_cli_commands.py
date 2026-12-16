@@ -242,6 +242,17 @@ class TestCliCommands(unittest.TestCase):
 
         dummy_harness = project / "dummy_harness.py"
         dummy_harness.write_text("import time\ntime.sleep(10)\n", encoding="utf-8")
+        # Mantener vivo el proceso en la suite de cierre, sin invocar un proveedor.
+        subprocess.run(["git", "switch", "-qc", "release/v0.1"], cwd=project, check=True)
+        for ruta, contenido in (
+            ("docs/plan/tasks/T-PRJ-0001.md", "---\nid: T-PRJ-0001\nversion: v0.1.0\nstatus: completed\n---\n"),
+            ("docs/review/code_reviews/T-PRJ-0001-code-review.md", "**Veredicto:** APROBADO\n"),
+            ("docs/review/versions/v0.1-arquitectura.md", "**Veredicto:** APROBADO\n"),
+        ):
+            (project / ruta).parent.mkdir(parents=True, exist_ok=True)
+            (project / ruta).write_text(contenido, encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=project, check=True)
+        subprocess.run(["git", "commit", "-qm", "suite temporal"], cwd=project, check=True)
 
         env = {**os.environ, "PYTHONPATH": str(self.repo_root)}
         proc = subprocess.run(
@@ -251,7 +262,7 @@ class TestCliCommands(unittest.TestCase):
                 "adevv.cli",
                 "orquestar",
                 "--fondo",
-                "--cmd",
+                "--test",
                 f'"{sys.executable}" "{dummy_harness}"',
             ],
             cwd=project,
@@ -537,9 +548,9 @@ class TestCliCommands(unittest.TestCase):
             prompt_agente = motor.construir_prompt_agente(proj_c, "hades", "Revisa X")
             expected_hades = f'"{mock_installed / "agents" / "hades.md"}"'.replace("\\", "/")
             self.assertIn(expected_hades, prompt_agente.replace("\\", "/"))
-            self.assertIn(
-                f'"{mock_installed / "skills"}/<nombre>/SKILL.md"'.replace("\\", "/"), prompt_agente.replace("\\", "/")
-            )
+            self.assertIn("# HADES", prompt_agente)
+            self.assertIn("# SKILL", prompt_c)
+            self.assertIn("# ATENEA", prompt_c)
 
             # Caso repositorio fuente de Adevv (@CA-F02-10)
             prompt_fuente = motor.construir_prompt_paso(self.repo_root, "ciclo-requisitos", None)

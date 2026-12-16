@@ -934,10 +934,10 @@ class ConversacionTelegramLecturaTests(unittest.TestCase):
         self.assertEqual(estado_antes, estado_despues)
         self.assertIn("docs/plan/tasks/T-ADV-0002-vista.md", conv)
 
-        # Los permisos de roles internos del motor (Hades/Clio/Cronos) conservan su contrato original
+        # Los roles internos pueden editar el proyecto y la conversación sigue siendo de solo lectura.
         self.assertIn("workspace-write", motor.base_comando_agente("codex", "revisa", sesion=None))
-        self.assertIn("--dangerously-skip-permissions", motor.base_comando_agente("claude", "revisa", sesion=None))
-        self.assertIn("--dangerously-skip-permissions", motor.base_comando_agente("agy", "revisa", sesion=None))
+        self.assertIn("--restricted", motor.base_comando_agente("claude", "revisa", sesion=None))
+        self.assertIn("--sandbox", motor.base_comando_agente("agy", "revisa", sesion=None))
         # Mientras que la conversación aísla codex de config/hooks externos tanto en inicio como al reanudar
         for ses in (None, "uuid-previo"):
             cmd_conv_codex = gateway.comando_conversacion("codex", "hola", self.root, sesion=ses)
