@@ -8,9 +8,8 @@ from adevv.processes import (
     _clasificar_linea_comandos,
     detectar_procesos_adevv,
     formatear_proceso_ui,
-    hay_bucles_en_marcha,
 )
-from tests import aislamiento_telegram
+from tests import aislamiento_telegram  # noqa: F401
 
 
 class TestProcesses(unittest.TestCase):
@@ -42,6 +41,7 @@ class TestProcesses(unittest.TestCase):
         )
 
         # Subcomandos de orquestar que NO son bucles
+        self.assertEqual(_clasificar_linea_comandos("adevv orquestar --perfil-ficha T-DEM-0044"), "otro")
         self.assertEqual(
             _clasificar_linea_comandos("adevv orquestar --estado"),
             "otro",
@@ -127,14 +127,23 @@ class TestProcesses(unittest.TestCase):
         notepad_pid = 66666
 
         simulated_processes = [
-            {"ProcessId": curr_pid, "ParentProcessId": parent_pid, "CommandLine": "python -m unittest tests/test_processes.py"},
+            {
+                "ProcessId": curr_pid,
+                "ParentProcessId": parent_pid,
+                "CommandLine": "python -m unittest tests/test_processes.py",
+            },
             {"ProcessId": parent_pid, "ParentProcessId": 1, "CommandLine": "powershell.exe"},
-            {"ProcessId": bucle_pid, "ParentProcessId": 1, "CommandLine": 'python "C:\\SW\\Afinn\\.agents\\skills\\orquestar\\orquestar.py"'},
+            {
+                "ProcessId": bucle_pid,
+                "ParentProcessId": 1,
+                "CommandLine": 'python "C:\\SW\\Afinn\\.agents\\skills\\orquestar\\orquestar.py"',
+            },
             {"ProcessId": gateway_pid, "ParentProcessId": 1, "CommandLine": 'adevv telegram --cwd "C:\\SW\\Adevv"'},
             {"ProcessId": notepad_pid, "ParentProcessId": 1, "CommandLine": "notepad.exe"},
         ]
 
         import json
+
         stdout_json = json.dumps(simulated_processes)
 
         with patch("subprocess.run") as mock_run:

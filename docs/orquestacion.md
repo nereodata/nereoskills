@@ -11,6 +11,10 @@ Vista general del motor ligero de orquestación (`skills/orquestar/orquestar.py`
 5. **Tope corto y bloqueo limpio**: si un ítem acumula `--reintentos` intentos sin progreso (2 por defecto), pasa a `status: blocked` con diagnóstico claro en lugar de ciclar indefinidamente.
 6. **Métricas append-only**: pasos, invocaciones a roles, verificaciones y eventos de cuota quedan registrados en `orquestar_metricas.jsonl` (`adevv metricas`, `adevv agentes`).
 
+### Perfiles estrictos por ficha
+
+Consulta los modelos y esfuerzos efectivos de desarrollo y revisión con `adevv orquestar --perfil-ficha ID`. La consulta no invoca agentes. En un perfil por rol, `perfil.estricto: true` vale para todos los roles fijados en esa ficha. Si un perfil estricto no está disponible, Adevv no cambia a una reserva ni escala el perfil. Las métricas separan `perfil_solicitado` del arnés, modelo y esfuerzo con que se lanzó cada intento.
+
 ## 2. Flujo del bucle
 
 ```mermaid

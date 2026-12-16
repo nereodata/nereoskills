@@ -19,12 +19,14 @@ from types import SimpleNamespace
 import unicodedata
 import urllib.parse
 import urllib.request
+import uuid
 
 # Soporte de importación tanto desde paquete instalado como desde ejecución directa del script
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path and (_REPO_ROOT / "adevv").is_dir():
     sys.path.insert(0, str(_REPO_ROOT))
 
+from adevv import backlog as altas_backlog  # noqa: E402
 from adevv import contexto_ejecucion, registro_metricas, yaml_lite  # noqa: E402
 from adevv.revisiones import (  # noqa: E402
     EVIDENCIAS,
@@ -108,7 +110,7 @@ PROPIOS = (
     PID,
     PARADA,
     ESPERA,
-    BUZON,
+    BUZON + "*",
     TELEGRAM_SESIONES,
     PROMPT_FILE_DEFAULT,
     "telegram.pid",
@@ -170,7 +172,14 @@ def git(*args: str, cwd: Path | None = None) -> str:
 
 
 def excluir(root: Path) -> None:
-    excl = Path(root) / ".git" / "info" / "exclude"
+    local_git = Path(root) / ".git"
+    if local_git.is_dir():
+        comun = local_git
+    elif local_git.is_file():
+        comun = altas_backlog.git_comun(root)
+    else:
+        return
+    excl = comun / "info" / "exclude"
     if not excl.parent.is_dir():
         return
     actual = excl.read_text(encoding="utf-8", errors="replace") if excl.exists() else ""
@@ -439,9 +448,9 @@ def fichero_de(root: Path, iid: str) -> Path | None:
     return None
 
 
-def backlog(root: Path) -> list[dict]:
+def backlog(root: Path, *, carpetas: tuple[Path, Path] | None = None) -> list[dict]:
     root = Path(root)
-    tasks_dir, bugs_dir = backlog_dirs(root)
+    tasks_dir, bugs_dir = carpetas if carpetas is not None else backlog_dirs(root)
     items = []
     for carpeta, paso_def in ((bugs_dir, "bug-fix"), (tasks_dir, "task-dev")):
         if not carpeta.is_dir():
@@ -571,7 +580,8 @@ def estado(root: Path, docs: str = "docs/requirements") -> tuple:
         if not (docs_dir / "work_plan.md").is_file():
             return ("PASO", "work-plan", None)
 
-    items = backlog(root)
+    carpetas = backlog_dirs(root)
+    items = backlog(root, carpetas=carpetas)
     if (docs_dir / "requirements.md").is_file() and not items:
         return ("PASO", "work-plan", None)
     errs = errores_dependencias(items)
@@ -599,7 +609,7 @@ def estado(root: Path, docs: str = "docs/requirements") -> tuple:
 
     # 1. Revisiones pendientes sobre ítems ya completados (solo superficies críticas o con informe rechazado)
     for item in suyas:
-        if item["status"] == "completed" and not revisada(root, item["id"]):
+        if item["status"] == "completed" and motivo_revision(root, item["id"], item["path"], carpetas):
             return ("PASO", "revisar-tarea", item["id"], rama_actual)
 
     # 2. Siguiente tarea o bug elegible (en curso primero, luego bugs, luego por weight)
@@ -851,17 +861,36 @@ def _invocar_con_reservas(
     """Ejecuta un rol probando reservas ante cuota agotada, acceso denegado, timeout/inactividad o arnés ausente."""
     dif = perfiles.dificultad_de(root, iid, fichero_de)
     _, cfg_base = perfiles.rol_de(root, paso, dificultad=dif, iid=iid, fichero_fn=fichero_de, rol_explicito=rol)
+    solicitado = perfiles.perfil_visible(cfg_base)
+    contexto_perfil = {"perfil_solicitado": solicitado} if iid else {}
+
+    def sin_arranque(codigo: int, motivo: str) -> tuple[int, dict, str]:
+        return codigo, {**contexto_perfil, "modelos": {}, "motivo": motivo}, motivo
+
     if cmd_override:
+        if cfg_base.get("estricto"):
+            return sin_arranque(1, "Perfil estricto: no se admite un comando alternativo.")
         codigo, m, salida = lanzar(cmd_override, root, "custom")
-        return codigo, {**m, "arnes": "custom", "modelo": "custom"}, salida
+        return codigo, {**m, **contexto_perfil, "arnes": "custom", "modelo": "custom"}, salida
 
     cfg_root = config(root)
     candidatos = [cfg_base] if cfg_base.get("estricto") else [cfg_base] + lista_reservas(cfg_base)
     disponibles = configuraciones_con_cuota(root, candidatos)
     if not disponibles:
-        return 75, {"sin_cuota": True, "modelos": {}}, "Todos los candidatos del rol están en espera de cuota."
+        motivo = (
+            f"Perfil estricto: {solicitado['arnes']}/{solicitado['modelo']} está en espera de cuota."
+            if solicitado["estricto"]
+            else "Todos los candidatos del rol están en espera de cuota."
+        )
+        codigo, datos, _ = sin_arranque(75, motivo)
+        # La espera ya está contabilizada. No renovar el bloqueo de cuota al consultarlo.
+        registrar(
+            root,
+            {**datos, "tipo": "espera_cuota", "fecha": ahora(), "rol": rol, "paso": paso, "id": iid, "codigo": codigo},
+        )
+        return codigo, {**datos, "sin_cuota": True}, motivo
 
-    ultimo_ausente = (1, {"modelos": {}}, "Sin candidatos ejecutables.")
+    ultimo_ausente = sin_arranque(1, "Sin candidatos ejecutables.")
     ultimo_operacional: tuple[int, dict, str] | None = None
     ultimo_cuota: tuple[int, dict, str] | None = None
     ultimo_denegado: tuple[int, dict, str] | None = None
@@ -891,13 +920,23 @@ def _invocar_con_reservas(
             base_comando_agente(harness, "{prompt}") if rol in ("hades", "clio", "cronos") else None
         ) or ARNESES.get(harness)
         if not plantilla:
+            ultimo_ausente = sin_arranque(1, f"Arnés desconocido: {harness}")
+            continue
+        if cand.get("effort") and not perfiles.admite_esfuerzo(harness):
+            ultimo_ausente = sin_arranque(1, f"No se puede indicar el esfuerzo {cand['effort']} en {harness}.")
             continue
         exe = buscar_ejecutable(plantilla[0])
         if not exe:
             registrar_ausencia(root, paso, idx, cand)
-            ultimo_ausente = (127, {"modelos": {}}, f"Arnés ausente: {plantilla[0]}")
+            ultimo_ausente = sin_arranque(127, f"Arnés ausente: {plantilla[0]}")
             continue
 
+        if cand is not cfg_base and solicitado["fijado_por_ficha"]:
+            print(
+                f"[orquestar] AVISO: {paso} {iid}, usando reserva {harness}/{modelo} "
+                f"en vez de {solicitado['arnes']}/{solicitado['modelo']}.",
+                flush=True,
+            )
         base_cmd = [exe] + [(prompt_final if tok == "{prompt}" else tok) for tok in plantilla[1:]]
         cmd = con_modelo(base_cmd, harness, cand)
         entrada = None if "{prompt}" in plantilla[1:] else prompt_final
@@ -927,15 +966,14 @@ def _invocar_con_reservas(
         codigo, m, salida = lanzar(
             cmd, root, harness, entrada=entrada, timeout=timeout, env=env, inactividad=inactividad, modelo=modelo
         )
-        m["arnes"] = harness
-        m["modelo"] = modelo
+        m.update(contexto_perfil, arnes=harness, modelo=modelo, esfuerzo=cand.get("effort"))
 
         if codigo == 0:
             _volcar_intermedios()
             recuperar_cuota(root, harness, modelo)
             return 0, m, salida
 
-        if _paso_ya_completado_en_disco(root, paso, iid):
+        if rol == "artemisa" and _paso_ya_completado_en_disco(root, paso, iid):
             _volcar_intermedios()
             return 0, m, salida
 
@@ -985,6 +1023,14 @@ def _invocar_con_reservas(
     return ultimo_ausente
 
 
+def _restaurar_informe(ruta: Path, anterior: bytes | None) -> None:
+    """Un intento fallido no debe dejar un dictamen que libere la siguiente selección."""
+    if anterior is None:
+        ruta.unlink(missing_ok=True)
+    elif not ruta.is_file() or ruta.read_bytes() != anterior:
+        ruta.write_bytes(anterior)
+
+
 def agente(root: Path, rol: str, prompt: str) -> int:
     """Invoca un rol (p. ej. hades) directamente desde CLI y registra sus métricas."""
     root = Path(root)
@@ -992,12 +1038,19 @@ def agente(root: Path, rol: str, prompt: str) -> int:
     paso = os.environ.get("ORQUESTAR_PASO", "manual")
     iid = os.environ.get("ORQUESTAR_ID", "")
     mandato = construir_prompt_agente(root, rol, prompt)
+    inf = root / "docs" / "review" / "code_reviews" / f"{iid}-code-review.md" if iid and rol == "hades" else None
+    anterior = inf.read_bytes() if inf and inf.is_file() else None
     codigo, m, salida = _invocar_con_reservas(root, rol, paso, iid, mandato)
-    veredicto, _ = declaracion(salida)
-    if not veredicto and iid and rol == "hades":
-        inf = root / "docs" / "review" / "code_reviews" / f"{iid}-code-review.md"
-        if inf.is_file():
-            veredicto, _ = declaracion(inf.read_text(encoding="utf-8", errors="replace"))
+    veredicto = None
+    if codigo != 0 or m.get("sin_cuota"):
+        if inf:
+            _restaurar_informe(inf, anterior)
+    else:
+        veredicto, _ = declaracion(salida)
+        if not veredicto and inf and inf.is_file():
+            actual = inf.read_bytes()
+            if actual != anterior:
+                veredicto, _ = declaracion(actual.decode("utf-8", errors="replace"))
     if not m.get("sin_cuota"):
         registrar(
             root,
@@ -1074,90 +1127,44 @@ def _asegurar_revision_version(root: Path, version: str) -> Path:
     return rev_path
 
 
-def _prefijo_proyecto(root: Path) -> str:
-    cfg_path = root / "task_config.yaml"
-    cfg = (yaml_lite.load_yaml(cfg_path) or {}) if cfg_path.is_file() else {}
-    pref = (
-        (cfg.get("project") or {}).get("prefix")
-        or ((cfg.get("levels") or {}).get("master") or {}).get("id_prefix")
-        or "PRJ"
-    )
-    return str(pref).strip().upper() or "PRJ"
-
-
-def _slug_corto(texto: str, max_len: int = 48) -> str:
-    norm = unicodedata.normalize("NFKD", texto or "").encode("ascii", "ignore").decode("ascii").lower()
-    limpio = re.sub(r"[^a-z0-9]+", "-", norm).strip("-")
-    return limpio[:max_len].rstrip("-") or "deuda"
-
-
-def _registrar_deuda_version(root: Path, version: str, arq_path: Path, hallazgos: list[dict]) -> list[Path]:
+def _registrar_deuda_version(
+    root: Path, version: str, arq_path: Path, hallazgos: list[dict]
+) -> list[altas_backlog.Alta]:
     """Registra hallazgos con destino `registrar` como bugs en backlog sin versión."""
     if not hallazgos:
         return []
-    _, bugs_dir = backlog_dirs(root)
-    bugs_dir.mkdir(parents=True, exist_ok=True)
-    prefijo = _prefijo_proyecto(root)
-    pat_num = re.compile(rf"^B-{re.escape(prefijo)}-(\d+)(?:[-.]|$)")
-    max_num = 0
-    titulos_existentes: set[str] = set()
-    for f in sorted(bugs_dir.glob("*.md")):
-        fm = frontmatter(f)
-        fid = str(fm.get("id") or f.stem)
-        m = pat_num.match(fid)
-        if m:
-            max_num = max(max_num, int(m.group(1)))
-        origen = str(fm.get("origen") or "")
-        if version in origen:
-            titulos_existentes.add(str(fm.get("title") or "").strip().lower())
-
     rel_arq = arq_path.relative_to(root).as_posix()
-    hoy = datetime.now().strftime("%Y-%m-%d")
-    creados: list[Path] = []
-    for h in hallazgos:
-        titulo = str(h.get("titulo") or "Deuda técnica de revisión de versión").strip()
-        if titulo.lower() in titulos_existentes:
-            continue
-        max_num += 1
-        bid = f"B-{prefijo}-{max_num:04d}"
-        dif = "sencilla" if h.get("severidad") == "baja" else "media"
-        titulo_yaml = titulo.replace('"', "'")
-        destino = bugs_dir / f"{bid}-{_slug_corto(titulo)}.md"
-        detalle = h.get("detalle") or titulo
-        cod = f" ({h['codigo']})" if h.get("codigo") else ""
-        destino.write_text(
-            f"---\n"
-            f"id: {bid}\n"
-            f'title: "{titulo_yaml}"\n'
-            f"type: bug\n"
-            f"weight: 1500\n"
-            f"dificultad: {dif}\n"
-            f'version: ""\n'
-            f"status: backlog\n"
-            f'origen: "revisar-version {version}{cod} ({rel_arq})"\n'
-            f"created_at: {hoy}\n"
-            f"---\n\n"
-            f"# {bid}: {titulo}\n\n"
-            f"## 🎯 Descripción del Fallo\n{detalle}\n\n"
-            f"## 📋 Evidencias\n- `{rel_arq}`{cod}\n",
-            encoding="utf-8",
-        )
-        titulos_existentes.add(titulo.lower())
-        creados.append(destino)
-
-    if creados and (root / ".git").exists():
-        rutas = [str(p.relative_to(root)) for p in creados]
-        subprocess.run(["git", "add", *rutas], cwd=root, env=_git_env(), check=False)
-        subprocess.run(
-            ["git", "commit", "-qm", f"docs(plan): registrar deuda de revisar-version {version}"],
-            cwd=root,
-            env=_git_env(),
-            check=False,
-        )
+    creados = []
+    with altas_backlog.operacion(root) as altas:
+        _, bugs_dir = backlog_dirs(root)
+        titulos_existentes = {
+            str(fm.get("title") or "").strip().lower()
+            for f in bugs_dir.glob("*.md")
+            if version in str((fm := frontmatter(f)).get("origen") or "")
+            and git("cat-file", "-t", f"HEAD:{f.relative_to(root).as_posix()}", cwd=root) == "blob"
+        }
+        for h in hallazgos:
+            titulo = str(h.get("titulo") or "Deuda técnica de revisión de versión").strip()
+            if titulo.lower() in titulos_existentes:
+                continue
+            dif = "sencilla" if h.get("severidad") == "baja" else "media"
+            titulo_yaml = titulo.replace('"', "'")
+            detalle = h.get("detalle") or titulo
+            cod = f" ({h['codigo']})" if h.get("codigo") else ""
+            alta = altas.nueva(
+                "bug",
+                f'---\ntitle: "{titulo_yaml}"\nweight: 1500\ndificultad: {dif}\nversion: ""\n'
+                f'origen: "revisar-version {version}{cod} ({rel_arq})"\n---\n\n'
+                f"# {{{{ID}}}}: {titulo}\n\n"
+                f"## 🎯 Descripción del Fallo\n{detalle}\n\n"
+                f"## 📋 Evidencias\n- `{rel_arq}`{cod}\n",
+            )
+            titulos_existentes.add(titulo.lower())
+            creados.append(alta)
     return creados
 
 
-def _procesar_rechazo_version(root: Path, version: str, arq_path: Path) -> tuple[bool, str, list[Path]]:
+def _procesar_rechazo_version(root: Path, version: str, arq_path: Path) -> tuple[bool, str, list[altas_backlog.Alta]]:
     """Procesa un informe RECHAZADO de revisar-version: registra deuda, ignora descartes y detecta escalado humano."""
     texto = arq_path.read_text(encoding="utf-8", errors="replace") if arq_path.is_file() else ""
     hallazgos = extraer_hallazgos_version(texto)
@@ -1170,6 +1177,20 @@ def _procesar_rechazo_version(root: Path, version: str, arq_path: Path) -> tuple
     if pide_humano(texto):
         return True, f"Hades solicitó intervención humana en {arq_path.relative_to(root).as_posix()}.", creados
     return False, "", creados
+
+
+def _confirmar_rechazo_version(root, version, rama, *, escalar=True):
+    arq_path = root / f"docs/review/versions/{version}-arquitectura.md"
+    try:
+        hay_humano, resumen_humano, creados = _procesar_rechazo_version(root, version, arq_path)
+    except (altas_backlog.AltaError, OSError) as exc:
+        return f"Queda deuda por registrar tras revisar-version {version}: {exc}"
+    if creados:
+        print(f"[orquestar] revisar-version {version}: registrada deuda en {', '.join(map(str, creados))}.", flush=True)
+    if hay_humano and escalar:
+        qid = intervencion.solicitar(root, _proxy_motor(), version, resumen_humano, rama)
+        return f"Pregunta humana registrada ({qid}) tras revisar-version {version}: {resumen_humano}"
+    return ""
 
 
 def _dictamen_explicito(texto: str) -> bool:
@@ -1230,19 +1251,22 @@ def _ejecutar_revision_directa(
                 destino.write_text(informe_nuevo, encoding="utf-8")
     m["codigo"] = codigo
     m["cola_salida"] = (salida or "").strip()[-500:]
+    if codigo != 0 or m.get("sin_cuota"):
+        _restaurar_informe(destino, bytes_antes)
+        archivo_cambio = False
     if m.get("sin_cuota"):
         return "CUOTA", m
 
     if requiere_dictamen_nuevo:
         dictamen_salida = codigo == 0 and _dictamen_explicito(salida or "")
     else:
-        dictamen_salida = bool(salida and declaracion(salida)[0])
+        dictamen_salida = codigo == 0 and bool(salida and declaracion(salida)[0])
     if not archivo_cambio:
         if dictamen_salida:
             destino.parent.mkdir(parents=True, exist_ok=True)
             destino.write_text(salida.strip() + "\n", encoding="utf-8")
             archivo_cambio = True
-        elif codigo != 0 or renovar_huella:
+        else:
             registrar(
                 root,
                 {
@@ -1361,79 +1385,93 @@ def avisar(root: Path, evento: str, mensaje: str) -> None:
             enviar(tok, uid, firmar(f"[{Path(root).name}] {mensaje}"))
 
 
-def _slug(texto: str) -> str:
-    norm = unicodedata.normalize("NFD", texto.lower())
-    limpio = "".join(c for c in norm if unicodedata.category(c) != "Mn")
-    return re.sub(r"[^a-z0-9]+", "-", limpio).strip("-")[:50] or "item"
+def _candado_buzon(root):
+    return registro_metricas.bloqueo_archivo(altas_backlog.git_comun(root) / "adevv-buzon.lock")
 
 
-def apuntar(root: Path, tipo: str, titulo: str, usuario: str, perfil: dict | None = None) -> None:
+def apuntar(root: Path, tipo: str, titulo: str, usuario: str, perfil: dict | None = None) -> str:
     root = Path(root)
     excluir(root)
-    fila = {"fecha": ahora(), "tipo": tipo, "titulo": titulo.strip(), "usuario": str(usuario)}
+    rama = git("branch", "--show-current", cwd=root)
+    if not rama:
+        raise altas_backlog.AltaError("El alta requiere una rama activa.")
+    solicitud = uuid.uuid4().hex
+    fila = {
+        "fecha": ahora(),
+        "tipo": tipo,
+        "titulo": titulo.strip(),
+        "usuario": str(usuario),
+        "solicitud": solicitud,
+        "rama": rama,
+    }
     if perfil:
         fila["perfil"] = perfil
-    with (root / BUZON).open("a", encoding="utf-8") as f:
+    with _candado_buzon(root), (root / BUZON).open("a", encoding="utf-8") as f:
         f.write(json.dumps(fila, ensure_ascii=False) + "\n")
+    return solicitud
 
 
-def ingerir(root: Path) -> list[tuple[str, str]]:
+def ingerir(root: Path):
+    """Retira del buzón solo las solicitudes con un commit verificado."""
     root = Path(root)
     buzon = root / BUZON
     if not buzon.is_file():
-        return []
-    lineas = [l for l in buzon.read_text(encoding="utf-8").splitlines() if l.strip()]
-    if not lineas:
-        buzon.unlink(missing_ok=True)
-        return []
-    cfg_path = root / "task_config.yaml"
-    cfg = (yaml_lite.load_yaml(cfg_path) or {}) if cfg_path.is_file() else {}
-    prefijo = ((cfg.get("project") or {}).get("prefix") or cfg.get("prefix") or "PRJ").strip()
-    tasks_dir, bugs_dir = backlog_dirs(root)
-    creados = []
-    rutas_creadas = []
-    hoy = datetime.now().strftime("%Y-%m-%d")
-
-    for l in lineas:
-        d = json.loads(l)
-        es_bug = d.get("tipo") == "bug"
-        letra = "B" if es_bug else "T"
-        destino_dir = bugs_dir if es_bug else tasks_dir
-        destino_dir.mkdir(parents=True, exist_ok=True)
-        existentes = [
-            int(m.group(1))
-            for p in (
-                *(tasks_dir.glob("*.md") if tasks_dir.is_dir() else ()),
-                *(bugs_dir.glob("*.md") if bugs_dir.is_dir() else ()),
+        return {}, {}
+    hechos, errores = {}, {}
+    with _candado_buzon(root):
+        if not buzon.is_file():
+            return hechos, errores
+        lineas = [linea for linea in buzon.read_text(encoding="utf-8").splitlines() if linea.strip()]
+        pendientes = []
+        with altas_backlog.operacion(root) as altas:
+            for linea in lineas:
+                d = json.loads(linea)
+                # También permite reintentar las solicitudes escritas por versiones anteriores.
+                solicitud = d.get("solicitud") or hashlib.sha256(linea.encode("utf-8")).hexdigest()
+                try:
+                    if d.get("rama", altas.rama) != altas.rama:
+                        raise altas_backlog.AltaError(f"La solicitud está pendiente en la rama {d['rama']}.")
+                    titulo = d["titulo"].replace('"', "'")
+                    perfil = f"perfil: {json.dumps(d['perfil'])}\n" if d.get("perfil") else ""
+                    alta = altas.nueva(
+                        "bug" if d.get("tipo") == "bug" else "tarea",
+                        f'---\ntitle: "{titulo}"\n{perfil}version: ""\n---\n\n# {{{{ID}}}}: {d["titulo"]}\n',
+                        solicitud=solicitud,
+                    )
+                except (altas_backlog.AltaError, OSError) as error:
+                    pendientes.append(linea)
+                    errores[solicitud] = str(error)
+                else:
+                    hechos[solicitud] = (alta, d["titulo"], str(d.get("usuario", "")))
+        if pendientes:
+            temporal = tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=root, prefix=BUZON + ".", delete=False
             )
-            if (m := re.match(rf"^{letra}-{re.escape(prefijo)}-(\d+)\b", p.stem))
-        ]
-        num = max(existentes, default=0) + 1
-        iid = f"{letra}-{prefijo}-{num:04d}"
-        ruta = destino_dir / f"{iid}-{_slug(d['titulo'])}.md"
-        linea_perfil = f"perfil: {json.dumps(d['perfil'])}\n" if d.get("perfil") else ""
-        ruta.write_text(
-            f'---\nid: {iid}\ntitle: "{d["titulo"].replace(chr(34), chr(39))}"\n'
-            f"type: {'bug' if es_bug else 'funcional'}\nweight: 100\ndificultad: media\n"
-            f'{linea_perfil}version: ""\nstatus: backlog\ndepende_de: []\n'
-            f"created_at: {hoy}\nupdated_at: {hoy}\n---\n\n# {iid}: {d['titulo']}\n",
-            encoding="utf-8",
-        )
-        creados.append((iid, d["titulo"]))
-        rutas_creadas.append(ruta)
+            ruta_temporal = Path(temporal.name)
+            try:
+                with temporal:
+                    temporal.write("\n".join(pendientes) + "\n")
+                ruta_temporal.replace(buzon)
+            finally:
+                ruta_temporal.unlink(missing_ok=True)
+        else:
+            buzon.unlink()
+    return hechos, errores
 
-    buzon.unlink(missing_ok=True)
-    if rutas_creadas and (root / ".git").exists():
-        rels = [str(r.relative_to(root)) for r in rutas_creadas]
-        subprocess.run(["git", "add", *rels], cwd=root, env=_git_env(), check=False)
-        ids_txt = ", ".join(i for i, _ in creados)
-        subprocess.run(
-            ["git", "commit", "-qm", f"docs(plan): registrar desde buzon ({ids_txt})"],
-            cwd=root,
-            env=_git_env(),
-            check=False,
-        )
-    return creados
+
+def mensaje_alta(alta, titulo):
+    return f"Registrada {alta}: {titulo} (backlog, sin versión)."
+
+
+def notificar_altas(root, hechos):
+    if not hechos:
+        return
+    token, autorizados = credenciales(root)
+    for alta, titulo, usuario in hechos.values():
+        mensaje = mensaje_alta(alta, titulo)
+        print(f"[orquestar] {mensaje}", flush=True)
+        if token and usuario in autorizados:
+            enviar(token, usuario, firmar(mensaje))
 
 
 def _proxy_motor():
@@ -1730,9 +1768,13 @@ def _siguiente_dificultad(actual: str) -> str | None:
 
 def _registrar_fallo_suite(root: Path, version: str, comando: str, codigo: int, huella: str, salida: str) -> str:
     """Registra o reabre la recuperación de una suite y devuelve el motivo si debe detenerse."""
+    with altas_backlog.operacion(root) as altas:
+        return _persistir_fallo_suite(root, altas, version, comando, codigo, huella, salida)
+
+
+def _persistir_fallo_suite(root, altas, version, comando, codigo, huella, salida):
     clave = hashlib.sha256(comando.encode("utf-8")).hexdigest()
     _, bugs_dir = backlog_dirs(root)
-    prefijo = _prefijo_proyecto(root)
     vk = vkey(version)
     fichas = [(f, frontmatter(f)) for f in sorted(bugs_dir.glob("*.md"))]
     ficha, fm = next(
@@ -1747,14 +1789,10 @@ def _registrar_fallo_suite(root: Path, version: str, comando: str, codigo: int, 
     )
     hoy = datetime.now().date().isoformat()
     if ficha is None:
-        patron = re.compile(rf"^B-{re.escape(prefijo)}-(\d+)(?:[-.]|$)")
-        numeros = (patron.match(str(datos.get("id") or f.stem)) for f, datos in fichas)
-        siguiente = max((int(m[1]) for m in numeros if m), default=0) + 1
-        iid = f"B-{prefijo}-{siguiente:04d}"
-        ficha = bugs_dir / f"{iid}-suite-roja-al-cerrar-version.md"
+        iid = "{{ID}}"
         titulo = "La suite falla al cerrar la versión"
         texto = (
-            f'---\nid: {iid}\ntitle: "{titulo}"\ntype: bug\nweight: 10\nversion: "{version}"\n'
+            f'---\ntitle: "{titulo}"\ntype: bug\nweight: 10\nversion: "{version}"\n'
             f"created_at: {hoy}\nsuite_cierre: true\nsuite_clave: {clave}\n---\n\n# {iid}: {titulo}\n\n"
             "Ejecutar el comando indicado en la evidencia desde la raíz del proyecto. "
             "La suite debe pasar antes de revisar o cerrar la versión.\n"
@@ -1799,29 +1837,18 @@ def _registrar_fallo_suite(root: Path, version: str, comando: str, codigo: int, 
         f"\n\n{inicio}\n## Último fallo de suite\n\nComando:\n\n{comando_md}\n\n"
         f"Código: {codigo}. Huella del producto: `{huella}`.\n\n{detalle}\n\n{fin}\n"
     )
-    bugs_dir.mkdir(parents=True, exist_ok=True)
-    temporal = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=bugs_dir, delete=False)
-    ruta_temporal = Path(temporal.name)
-    try:
-        with temporal:
-            temporal.write("\n".join(lineas) + separador + cuerpo.rstrip() + evidencia)
-        ruta_temporal.replace(ficha)
-    finally:
-        ruta_temporal.unlink(missing_ok=True)
-
-    if (root / ".git").exists():
-        ruta = ficha.relative_to(root).as_posix()
-        subprocess.run(["git", "add", "--", ruta], cwd=root, env=_git_env(), check=True)
-        subprocess.run(
-            ["git", "commit", "-qm", f"docs(plan): [{iid}] - registrar fallo de suite de cierre", "--only", "--", ruta],
-            cwd=root,
-            env=_git_env(),
-            check=True,
-        )
+    contenido = "\n".join(lineas) + separador + cuerpo.rstrip() + evidencia
+    if ficha is None:
+        alta = altas.nueva("bug", contenido)
+    else:
+        alta = altas.actualizar(ficha, iid, contenido, f"docs(plan): [{iid}] - registrar fallo de suite de cierre")
+    iid = alta.id
 
     if bloqueado:
         return f"{iid}: suite de cierre en rojo tras {intentos} intentos en {dificultad} (código {codigo}). {salida[-500:]}"
-    print(f"[orquestar] {iid}: suite roja registrada para {version} ({intentos} intentos en {dificultad}).", flush=True)
+    print(
+        f"[orquestar] {alta}: suite roja registrada para {version} ({intentos} intentos en {dificultad}).", flush=True
+    )
     return ""
 
 
@@ -1889,7 +1916,10 @@ def bucle(
             if recargar_version(Path(__file__), root, PID, {"pasos": pasos_hechos}, "orquestar"):
                 return 0
 
-            ingerir(root)
+            hechos, errores = ingerir(root)
+            notificar_altas(root, hechos)
+            for error in errores.values():
+                print(f"[orquestar] Alta pendiente en el buzón: {error}", flush=True)
             est = estado(root, docs)
 
             if suite_cmd:
@@ -1973,6 +2003,16 @@ def bucle(
                         nota = ""
                         if n > reintentos:
                             dif_actual = perfiles.dificultad_de(root, arg, fichero_de)
+                            paso_dev = "bug-fix" if arg.startswith("B-") else "task-dev"
+                            estricto = any(
+                                perfiles.rol_de(root, paso_rol, dif_actual, arg, fichero_de)[1].get("estricto")
+                                for paso_rol in ("revisar-tarea", paso_dev)
+                            )
+                            if estricto:
+                                msg = f"{arg}: {n} rechazos de Hades; se detiene sin escalar el perfil estricto."
+                                print(f"[orquestar] PARAR: {msg}", flush=True)
+                                avisar(root, "bloqueo", msg)
+                                return 1
                             nueva_dif = _siguiente_dificultad(dif_actual)
                             fallos_par[("rechazo", arg)] = 0
                             if nueva_dif:
@@ -1997,16 +2037,8 @@ def bucle(
                         )
                     continue
                 if res_rev == "RECHAZADO" and paso == "revisar-version" and arg:
-                    arq_path = root / f"docs/review/versions/{arg}-arquitectura.md"
-                    hay_humano, resumen_humano, creados = _procesar_rechazo_version(root, arg, arq_path)
-                    if creados:
-                        print(
-                            f"[orquestar] revisar-version {arg}: registrada deuda en {', '.join(p.stem for p in creados)}.",
-                            flush=True,
-                        )
-                    if hay_humano:
-                        qid = intervencion.solicitar(root, _proxy_motor(), arg, resumen_humano, rama)
-                        msg = f"Pregunta humana registrada ({qid}) tras revisar-version {arg}: {resumen_humano}"
+                    msg = _confirmar_rechazo_version(root, arg, rama)
+                    if msg:
                         print(f"[orquestar] PARAR: {msg}", flush=True)
                         avisar(root, "bloqueo", msg)
                         return 1
@@ -2028,6 +2060,13 @@ def bucle(
                     continue
 
             else:
+                # Un reinicio tras un fallo de Git puede llegar aquí con deuda del informe pendiente.
+                if paso == "resolver-version" and arg:
+                    msg = _confirmar_rechazo_version(root, arg, rama, escalar=False)
+                    if msg:
+                        print(f"[orquestar] PARAR: {msg}", flush=True)
+                        avisar(root, "bloqueo", msg)
+                        return 1
                 huella_antes = (
                     huella_producto(root),
                     tuple((i["id"], i["status"]) for i in backlog(root)),
@@ -2154,6 +2193,7 @@ def main(argv: list[str] | None = None) -> int:
         "--agente", choices=("atenea", "artemisa", "hades", "clio", "cronos"), help="invoca directamente a un rol"
     )
     ap.add_argument("--revision", help=argparse.SUPPRESS)
+    ap.add_argument("--perfil-ficha", metavar="ID", help="muestra los perfiles efectivos de la ficha sin ejecutarla")
     ap.add_argument("--prompt", help="texto del prompt para --agente")
     ap.add_argument("--prompt-file", type=Path, help="fichero con el prompt para --agente")
     ap.add_argument("--preguntas", action="store_true", help="lista preguntas humanas pendientes")
@@ -2190,6 +2230,19 @@ def main(argv: list[str] | None = None) -> int:
             (root / PID).unlink(missing_ok=True)
             (root / PARADA).unlink(missing_ok=True)
             print("[orquestar] no hay ningún bucle en marcha.")
+        return 0
+    if a.perfil_ficha:
+        ficha = fichero_de(root, a.perfil_ficha)
+        if not ficha:
+            print(f"Ficha no encontrada: {a.perfil_ficha}", file=sys.stderr)
+            return 2
+        dif = perfiles.dificultad_de(root, a.perfil_ficha, fichero_de)
+        paso = "bug-fix" if a.perfil_ficha.startswith("B-") else "task-dev"
+        resueltos = {}
+        for rol, paso_rol in (("artemisa", paso), ("hades", "revisar-tarea")):
+            _, cfg = perfiles.rol_de(root, paso_rol, dif, a.perfil_ficha, fichero_de, rol_explicito=rol)
+            resueltos[rol] = perfiles.perfil_visible(cfg)
+        print(json.dumps(resueltos, indent=2, ensure_ascii=False))
         return 0
     if a.agentes:
         print(informe_agentes(root))

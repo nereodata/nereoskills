@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -24,7 +25,7 @@ class OrquestadorLigeroTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name).resolve()
         self.escribir("task_config.yaml", 'project:\n  name: Demo\n  prefix: "DEM"\n  version: "v0.1.0"\n')
         for doc in ("requirements.md", "req_analysis.md", "platform_plan.md", "work_plan.md"):
             self.escribir(f"docs/requirements/{doc}", "# ok\n")
@@ -35,6 +36,17 @@ class OrquestadorLigeroTests(unittest.TestCase):
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(texto, encoding="utf-8")
         return p
+
+    def git(self, *args):
+        return subprocess.check_output(["git", *args], cwd=self.root, encoding="utf-8").strip()
+
+    def iniciar_git(self, rama):
+        self.git("init", "-qb", rama)
+        self.git("config", "user.name", "Pruebas")
+        self.git("config", "user.email", "pruebas@example.invalid")
+        self.git("config", "commit.gpgsign", "false")
+        self.git("add", ".")
+        self.git("commit", "-qm", "base")
 
     def tarea(
         self,
@@ -91,6 +103,24 @@ class OrquestadorLigeroTests(unittest.TestCase):
             self.assertEqual(est[0], "PARAR")
             self.assertTrue(est[1].startswith("Versión v0.1 terminada."))
 
+    def test_estado_reutiliza_las_rutas_del_backlog_para_revisar(self):
+        primera = self.tarea("B-DEM-0001", "completed")
+        segunda = self.tarea("B-DEM-0002", "completed")
+        ruta_historica = segunda.with_name("ficha-historica.md")
+        segunda.rename(ruta_historica)
+        pendiente = self.tarea("T-DEM-0001")
+        self.escribir("docs/review/code_reviews/B-DEM-0001-code-review.md", "**Veredicto:** APROBADO\n")
+
+        with (
+            patch.object(motor, "git", return_value="release/v0.1"),
+            patch.object(motor, "frontmatter", wraps=motor.frontmatter) as leer_ficha,
+        ):
+            self.assertEqual(motor.estado(self.root), ("PASO", "revisar-tarea", "B-DEM-0002", "release/v0.1"))
+
+        self.assertCountEqual(
+            [lectura.args[0] for lectura in leer_ficha.call_args_list], [primera, ruta_historica, pendiente]
+        )
+
     def test_cache_verificacion_por_huella_producto_ignora_cambios_en_docs_plan_y_review(self):
         self.escribir("app.py", "X = 1\n")
         ejecuciones = []
@@ -113,6 +143,155 @@ class OrquestadorLigeroTests(unittest.TestCase):
             self.escribir("app.py", "X = 2\n")
             self.assertEqual(motor.verificar(self.root, "python -m unittest"), 0)
             self.assertEqual(len(ejecuciones), 2)
+
+    def test_perfil_estricto_por_rol_no_conmuta_ni_reduce_esfuerzo(self):
+        iid = "T-DEM-0348"
+        reserva = [{"harness": "agy", "model": "gemini-reserva", "effort": "low"}]
+        self.escribir(
+            "orchestration.json",
+            json.dumps({rol: {"harness": "agy", "reserva": reserva} for rol in ("artemisa", "hades")}),
+        )
+        self.tarea(
+            iid,
+            extra="perfil: {estricto: true, artemisa: {harness: codex, model: gpt-6.3-astra, effort: max}, "
+            "hades: {harness: agy, model: gemini-4-neon, effort: high}}\n",
+        )
+        for rol, paso, arnes, modelo, esfuerzo in (
+            ("artemisa", "task-dev", "codex", "gpt-6.3-astra", "max"),
+            ("hades", "revisar-tarea", "agy", "gemini-4-neon", "high"),
+        ):
+            for resultado in (0, 1):
+                with (
+                    self.subTest(rol=rol, resultado=resultado),
+                    patch.object(motor, "buscar_ejecutable", side_effect=lambda exe: exe),
+                    patch.object(
+                        motor, "lanzar", side_effect=lambda *_a, **_kw: (resultado, {"modelos": {}}, "HTTP 503")
+                    ) as lanzar,
+                ):
+                    codigo, registro, _ = motor._invocar_con_reservas(self.root, rol, paso, iid, "haz la ficha")
+                    self.assertEqual(codigo, resultado)
+                    self.assertEqual(lanzar.call_count, 1)
+                    cmd, _, usado = lanzar.call_args.args
+                    self.assertEqual(usado, arnes)
+                    self.assertIn(modelo, cmd)
+                    self.assertIn(f'model_reasoning_effort="{esfuerzo}"' if arnes == "codex" else esfuerzo, cmd)
+                    self.assertEqual(registro["modelo"], modelo)
+                    self.assertEqual(registro["esfuerzo"], esfuerzo)
+                    self.assertEqual(registro["perfil_solicitado"]["modelo"], modelo)
+
+        with (
+            patch.object(motor, "configuraciones_con_cuota", return_value=[]),
+            patch.object(motor, "lanzar") as lanzar,
+        ):
+            codigo, registro, aviso = motor._invocar_con_reservas(
+                self.root, "artemisa", "task-dev", iid, "haz la ficha"
+            )
+            self.assertEqual(codigo, 75)
+            self.assertTrue(registro["sin_cuota"])
+            self.assertIn("gpt-6.3-astra", aviso)
+            lanzar.assert_not_called()
+
+        with (
+            patch.object(motor, "buscar_ejecutable", side_effect=lambda exe: None if exe == "codex" else exe),
+            patch.object(motor, "registrar_ausencia"),
+            patch.object(motor, "lanzar") as lanzar,
+        ):
+            codigo, _, aviso = motor._invocar_con_reservas(self.root, "artemisa", "task-dev", iid, "haz la ficha")
+            self.assertEqual(codigo, 127)
+            self.assertIn("codex", aviso)
+            lanzar.assert_not_called()
+
+        salida = io.StringIO()
+        with patch("sys.stdout", salida):
+            self.assertEqual(motor.main(["--root", str(self.root), "--perfil-ficha", iid]), 0)
+        consulta = json.loads(salida.getvalue())
+        self.assertEqual(consulta["artemisa"]["modelo"], "gpt-6.3-astra")
+        self.assertEqual(consulta["hades"]["esfuerzo"], "high")
+        self.assertFalse(consulta["hades"]["permite_reservas"])
+
+    def test_agente_solo_atribuye_dictamenes_de_la_invocacion_correcta(self):
+        iid = "T-DEM-0044"
+        self.tarea(
+            iid, "completed", extra="perfil: {estricto: true, hades: {harness: agy, model: neon, effort: high}}\n"
+        )
+        informe = self.escribir(f"docs/review/code_reviews/{iid}-code-review.md", "**Veredicto:** APROBADO\n")
+        with (
+            patch.dict(motor.os.environ, ORQUESTAR_ID=iid, ORQUESTAR_PASO="task-dev"),
+            patch.object(motor, "buscar_ejecutable", return_value=None) as buscar,
+            patch.object(motor, "lanzar") as lanzar,
+        ):
+            self.assertEqual(motor.agente(self.root, "hades", "revisa"), 127)
+            lanzar.assert_not_called()
+            self.assertNotIn("veredicto", motor.leer_metricas(self.root)[-1])
+            buscar.return_value = "agy"
+            lanzar.return_value = (1, {}, "**Veredicto:** APROBADO")
+            self.assertEqual(motor.agente(self.root, "hades", "revisa"), 1)
+            self.assertNotIn("veredicto", motor.leer_metricas(self.root)[-1])
+            lanzar.return_value = (0, {}, "")
+            self.assertEqual(motor.agente(self.root, "hades", "revisa"), 0)
+            self.assertNotIn("veredicto", motor.leer_metricas(self.root)[-1])
+
+            def revisar(*args, **kwargs):
+                informe.write_text("**Veredicto:** RECHAZADO\n", encoding="utf-8")
+                return 0, {}, ""
+
+            lanzar.side_effect = revisar
+            self.assertEqual(motor.agente(self.root, "hades", "revisa"), 0)
+            self.assertEqual(motor.leer_metricas(self.root)[-1]["veredicto"], "RECHAZADO")
+
+            def intento_fallido(*args, **kwargs):
+                informe.write_text("**Veredicto:** APROBADO\n", encoding="utf-8")
+                return 1, {}, "HTTP 503"
+
+            lanzar.side_effect = intento_fallido
+            self.assertEqual(motor.agente(self.root, "hades", "revisa"), 1)
+            self.assertEqual(informe.read_text(encoding="utf-8"), "**Veredicto:** RECHAZADO\n")
+            informe.unlink()
+            self.assertEqual(motor.agente(self.root, "hades", "revisa"), 1)
+            self.assertFalse(informe.exists())
+
+    def test_revision_directa_no_sella_un_fallo_ni_un_informe_anterior(self):
+        iid = "T-DEM-0044"
+        self.tarea(iid, "completed", extra="perfil: {estricto: true, harness: agy, model: fijo}\n")
+        anterior = "**Veredicto:** RECHAZADO\n"
+        informe = self.escribir(f"docs/review/code_reviews/{iid}-code-review.md", anterior)
+
+        def fallo_parcial(*args, **kwargs):
+            informe.write_text("**Veredicto:** APROBADO\n", encoding="utf-8")
+            return 1, {}, ""
+
+        with patch.object(motor, "buscar_ejecutable", return_value="agy"), patch.object(motor, "lanzar") as lanzar:
+            for resultado in ((1, {}, "**Veredicto:** APROBADO"), (0, {}, ""), fallo_parcial):
+                lanzar.side_effect = resultado if callable(resultado) else [resultado]
+                estado, _ = motor._ejecutar_revision_directa(self.root, "revisar-tarea", iid, "release/v0.1")
+                self.assertEqual(estado, "SIN_PROGRESO")
+                self.assertNotIn("veredicto", motor.leer_metricas(self.root)[-1])
+                self.assertEqual(informe.read_text(encoding="utf-8"), anterior)
+
+    def test_esfuerzo_no_admitido_y_cuota_previa_no_simulan_una_ejecucion(self):
+        iid = "T-DEM-0044"
+        with (
+            patch.dict(motor.os.environ, ORQUESTAR_ID=iid),
+            patch.object(motor, "buscar_ejecutable", side_effect=lambda exe: exe),
+            patch.object(motor, "lanzar", return_value=(0, {}, "")) as lanzar,
+        ):
+            for arnes in ("gemini", "cursor"):
+                self.tarea(iid, extra=f"perfil: {{estricto: true, harness: {arnes}, model: fijo, effort: high}}\n")
+                self.assertNotEqual(motor.agente(self.root, "hades", "revisa"), 0)
+                evento = motor.leer_metricas(self.root)[-1]
+                self.assertIn("esfuerzo", evento["motivo"])
+                self.assertFalse(evento["perfil_solicitado"]["admite_esfuerzo"])
+                self.assertNotIn("esfuerzo", evento)
+            self.tarea(iid, extra="perfil: {estricto: true, harness: agy, model: fijo, effort: high}\n")
+            with patch.object(motor, "configuraciones_con_cuota", return_value=[]):
+                self.assertEqual(motor.agente(self.root, "hades", "revisa"), 75)
+            eventos = [r for r in motor.leer_metricas(self.root) if r.get("id") == iid and r["codigo"] == 75]
+            self.assertEqual(len(eventos), 1)
+            self.assertIn("cuota", eventos[0]["motivo"])
+            self.assertEqual(eventos[0]["perfil_solicitado"]["modelo"], "fijo")
+            self.assertNotIn("modelo", eventos[0])
+            self.assertEqual(motor.perfiles.consumo_cuotas(self.root)[1], {})
+            lanzar.assert_not_called()
 
     def test_modelos_dificultad_perfil_cuota_y_conmutacion_a_reserva(self):
         cfg = {
@@ -236,12 +415,14 @@ class OrquestadorLigeroTests(unittest.TestCase):
         version = "v0.1.4"
         self.tarea("B-DEM-0007", "completed", version=version)
         self.escribir("docs/review/code_reviews/B-DEM-0007-code-review.md", "**Veredicto:** APROBADO\n")
+        self.escribir("orchestration.json", '{"execution": {"critical_paths": ["suite.py"]}}\n')
         suite = self.escribir("suite.py", "import sys\nprint('fallo de cierre', file=sys.stderr)\nsys.exit(7)\n")
         huella_anterior = motor.huella_producto(self.root)
         revision_version = self.escribir(
             f"docs/review/versions/{version}-arquitectura.md",
             f"**Veredicto:** APROBADO\nProducto revisado: {huella_anterior}\n",
         )
+        self.iniciar_git(f"hotfix/{version}")
         comando = f'"{sys.executable}" suite.py'
         pasos = []
 
@@ -256,10 +437,10 @@ class OrquestadorLigeroTests(unittest.TestCase):
                 self.assertIn("fallo de cierre", evidencia)
                 suite.write_text("print('suite verde')\n", encoding="utf-8")
                 motor.intervencion._actualizar_estado_ficha(ficha, "completed")
+                self.git("commit", "-qm", "reparar suite", "--", suite.name, str(ficha.relative_to(self.root)))
             return 0, {}, "**Veredicto:** APROBADO\n"
 
         with (
-            patch.object(motor, "git", return_value=f"hotfix/{version}"),
             patch.object(motor, "_invocar_con_reservas", side_effect=fake_invocar),
             patch.object(motor, "avisar") as avisar,
         ):
@@ -285,6 +466,8 @@ class OrquestadorLigeroTests(unittest.TestCase):
         self.escribir("docs/review/code_reviews/T-DEM-0001-code-review.md", "**Veredicto:** APROBADO\n")
         self.escribir("docs/review/versions/v0.1-arquitectura.md", "**Veredicto:** APROBADO\n")
         self.escribir("suite.py", "print('fallo persistente')\nraise SystemExit(4)\n")
+        self.escribir("orchestration.json", '{"execution": {"critical_paths": ["app.py"]}}\n')
+        self.iniciar_git("release/v0.1")
         comando = f'"{sys.executable}" suite.py'
         dificultades = []
         revisiones = []
@@ -297,12 +480,14 @@ class OrquestadorLigeroTests(unittest.TestCase):
                 ronda = len(dificultades)
                 self.escribir("app.py", f"VERSION = {ronda}\n")
                 motor.intervencion._actualizar_estado_ficha(ficha, "completed", nota=f"Nota de reparación {ronda}.")
+                rutas = ("app.py", str(ficha.relative_to(self.root)))
+                self.git("add", "--", *rutas)
+                self.git("commit", "-qm", "intentar reparación", "--", *rutas)
             elif paso == "revisar-tarea":
                 revisiones.append(len(dificultades))
             return 0, {}, "**Veredicto:** APROBADO\n"
 
         with (
-            patch.object(motor, "git", return_value="release/v0.1"),
             patch.object(motor, "_invocar_con_reservas", side_effect=fake_invocar),
             patch.object(motor, "avisar") as avisar,
         ):
@@ -548,6 +733,7 @@ class OrquestadorLigeroTests(unittest.TestCase):
         self.escribir("app.py", "V = 1\n")
         self.tarea("T-DEM-0001", "completed")
         self.escribir("docs/review/code_reviews/T-DEM-0001-code-review.md", "**Veredicto:** APROBADO\n")
+        self.iniciar_git("release/v0.1")
         pasos = []
 
         def fake_invocar(root, rol, paso, iid, prompt, cmd_override=None):
@@ -568,12 +754,12 @@ class OrquestadorLigeroTests(unittest.TestCase):
                 return 0, {"modelos": {}, "duracion_s": 1}, "RECHAZADO"
             if paso == "resolver-version":
                 self.escribir("app.py", "V = 2\n")
+                self.git("commit", "-qm", "resolver hallazgo", "--", "app.py")
                 return 0, {"modelos": {}, "duracion_s": 1}, "Resuelto"
             self.escribir("docs/review/versions/v0.1-arquitectura.md", "**Veredicto:** APROBADO\nSin hallazgos.\n")
             return 0, {"modelos": {}, "duracion_s": 1}, "APROBADO"
 
         with (
-            patch.object(motor, "git", return_value="release/v0.1"),
             patch.object(motor, "_invocar_con_reservas", side_effect=fake_invocar),
             patch.object(motor, "avisar"),
         ):
@@ -594,6 +780,7 @@ class OrquestadorLigeroTests(unittest.TestCase):
         self.assertEqual(bugs[0]["status"], "backlog")
         self.assertEqual(bugs[0]["version"], "")
         self.assertIn("Refactorizar helper secundario", bugs[0]["title"])
+        self.assertIn("B-DEM-0001", self.git("ls-tree", "-r", "--name-only", "HEAD"))
 
     def test_revisar_version_escala_con_preguntar_y_reanuda_tras_respuesta(self):
         self.escribir("app.py", "V = 1\n")

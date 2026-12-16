@@ -82,7 +82,7 @@ Con `**Decisión:** APLICAR`, recorre la tabla. Las filas con la columna Tarea r
 
 El texto del usuario manda sobre el del informe, y sus filas nuevas se tratan igual. Antes de crear, comprueba duplicados con el backlog y contradicciones con los requisitos. Si la tarea cambia un requisito aceptado, lo dice en sus criterios. Si una contradicción no se puede resolver sin el usuario, no crees la tarea: anota `⚠ motivo` en la columna Tarea y deja la decisión en `PENDIENTE`.
 
-Escribe el ID en la columna Tarea en cuanto creas cada tarea, para poder reanudar sin duplicar. Al terminar, cambia la primera línea a `**Decisión:** APLICADA` y haz commit con `docs(plan): aplicar-producto vX.Y`. Las dependencias de las tareas nuevas las calcula el bucle.
+Escribe el ID en la columna Tarea cuando `/task-add` confirme su commit. Al reanudar una fila vacía, busca su `origen` en las fichas de HEAD por si el commit del alta se hizo antes de actualizar la tabla. Al terminar, cambia la primera línea a `**Decisión:** APLICADA` y haz commit con `docs(plan): aplicar-producto vX.Y`. Las dependencias de las tareas nuevas las calcula el bucle.
 
 ## Uso manual
 

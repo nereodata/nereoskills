@@ -14,12 +14,12 @@ El ciclo de desarrollo está regido por el versionado semántico estricto de lan
 
 Se emplea un modelo de Trunk-Based Development adaptado donde las ramas se alinean directamente con las versiones planificadas, manteniendo una correspondencia 1:1 entre la rama de trabajo y la agrupación de tareas en el gestor de tareas.
 
-*   **`main`**: Rama principal y permanente. Siempre debe ser estable, compilable y desplegable. Refleja la versión actual en producción. **Nunca se hace commit directamente aquí.**
+*   **`main`**: Rama principal y permanente. Siempre debe ser estable, compilable y desplegable. Refleja la versión actual en producción. Los cambios de desarrollo entran mediante la integración de su rama.
 *   **`release/vX.Y` (Bloque Funcional — avanza la `Y` Minor o `X` Major):**
     *   *Ejemplo:* `release/v1.2`, `release/v2.0`
     *   Representa el bloque funcional de la próxima versión. Se abre partiendo de `main` mediante la skill `/start-version`.
     *   Aquí se integran **todas** las tareas planificadas para esa versión: funcionalidades nuevas, mejoras y bugs no urgentes que pueden esperar al lanzamiento del bloque completo.
-    *   Cada tarea en el gestor de tareas se asigna a una versión, lo que indica en qué rama `release/` se trabaja. Sin ambigüedad.
+    *   La versión asignada a una ficha indica en qué rama `release/` se desarrolla. El alta se comitea en la rama activa, incluido `main` si es la rama desde la que se crea. Al integrar una rama, sus fichas llegan a `main` aunque estén asignadas a versiones futuras.
     *   Una vez verificado y probado el bloque completo, se hace merge hacia `main` y se etiqueta la Release (ej. `v1.2.0`) mediante la skill `/release`.
 *   **`hotfix/vX.Y.Z` (Corrección urgente — avanza la `Z` Patch):**
     *   *Ejemplo:* `hotfix/v1.1.1`
@@ -55,7 +55,7 @@ git merge hotfix/v1.1.1
 
 ## 4. Protección de `main`
 
-La regla "nunca commit directo en main" se refuerza a dos niveles:
+La regla de integrar los cambios de desarrollo en `main` se refuerza a dos niveles:
 
 1.  **Nivel Git (GitHub/GitLab):** Configurar branch protection en el repositorio remoto:
     *   Require pull request / merge request antes de merge.

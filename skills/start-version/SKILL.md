@@ -22,6 +22,7 @@ Esta skill formaliza la apertura de un nuevo bloque funcional (release), creando
 - Solicitar al usuario la versión target (ej. `v1.2`). Si no la proporciona, sugerir el incremento Minor automático.
 - Validar que el formato es `vX.Y` (sin patch, el patch siempre arranca en `.0`).
 - Validar que la versión target es superior a la actual.
+- Ejecutar `adevv fichas-pendientes vX.Y` desde `main`. Si aparecen fichas de la versión en otros worktrees, incluir el aviso en el resumen de apertura para que se puedan integrar sus commits o recuperar las que aún estén sin commit.
 
 ### 3. Creación de la Rama
 - Crear la rama: `git checkout -b release/vX.Y`.

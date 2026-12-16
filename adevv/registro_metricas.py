@@ -71,17 +71,24 @@ def leer_registros(root, tolerar_ultima=False):
 
 
 @contextmanager
-def bloqueo(root):
-    """Comparte un bloqueo de ruta estable entre append y recuperación."""
-    auxiliar = Path(root) / AUXILIAR
-    auxiliar.mkdir(exist_ok=True)
-    with (auxiliar / 'registro.lock').open('a+b') as candado:
+def bloqueo_archivo(ruta):
+    """Mantiene un bloqueo entre procesos hasta cerrar el descriptor."""
+    with Path(ruta).open('a+b') as candado:
         if os.name == 'nt':
             handle = msvcrt.get_osfhandle(candado.fileno())
             if not LockFileEx(handle, LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, ctypes.byref(OVERLAPPED())):
                 raise ctypes.WinError(ctypes.get_last_error())
         else:
             fcntl.flock(candado, fcntl.LOCK_EX)
+        yield
+
+
+@contextmanager
+def bloqueo(root):
+    """Comparte un bloqueo de ruta estable entre append y recuperación."""
+    auxiliar = Path(root) / AUXILIAR
+    auxiliar.mkdir(exist_ok=True)
+    with bloqueo_archivo(auxiliar / 'registro.lock'):
         yield auxiliar
 
 

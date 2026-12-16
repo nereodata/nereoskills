@@ -12,6 +12,7 @@ Formaliza el cierre de una versión del proyecto y su etiquetado.
 ### 1. Pre-Release (Validación)
 - **Rama**: `release/vX.Y` o `hotfix/vX.Y.Z` → coincide con `task_config.yaml::project.version`.
 - **Backlog**: Tareas cerradas (ver `adevv release completitud` si necesario).
+- Ejecutar `adevv fichas-pendientes vX.Y.Z` desde la rama que se va a cerrar e incluir cualquier aviso al confirmar el cierre.
 - **Manifiestos**: Versiones alineadas (`adevv release manifiestos`).
 - **Changelog**: Sección de versión presente; generar si falta (`adevv release changelog`).
 - **CI Preflight**: Ejecutar comandos en `task_config.yaml::release.preflight`.

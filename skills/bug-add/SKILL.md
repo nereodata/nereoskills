@@ -7,11 +7,13 @@ inputs:
   - origen: (Opcional) ID de la tarea o bug y reporte de Hades, si es deuda registrada
 outputs:
   - bug_id: ID del bug generado
+  - branch: Rama activa donde se registró
+  - commit: Hash del commit verificado
 ---
 
 # Skill: Registro de Anomalía (/bug-add)
 
-Registra un nuevo bug en el backlog siguiendo el estándar Issue-as-Code v3.0.
+Registra un nuevo bug en el backlog siguiendo el estándar Issue-as-Code v3.0. El alta se completa con un commit en la rama activa, en el worktree actual. Una ficha puede estar asignada a cualquier versión aunque la rama activa corresponda a otra. La ficha llegará a `main` al integrar la rama.
 
 ## 📋 Pasos
 
@@ -34,9 +36,11 @@ Registra un nuevo bug en el backlog siguiendo el estándar Issue-as-Code v3.0.
 **Deuda registrada** (hallazgo de Hades con destino `registrar`): es un bug, porque es algo que la tarea de origen debía resolver y no resolvió. Va **sin versión** aunque se registre en una rama `release/`, con `status: backlog`, `weight` > 1000 y `origen` con el ID y el reporte. Queda fuera de la versión en curso hasta que una revisión de deuda la incluya.
 
 ### 3. Archivo [`[ID]-descripcion-corta.md`]
+
+Redacta el Markdown como borrador temporal fuera del árbol de trabajo. Omite `id` del frontmatter y usa `{{ID}}` en el encabezado si necesita mostrar el ID. Conserva los demás campos de la plantilla:
+
 ```markdown
 ---
-id: B-[PRJ]-XXXX
 title: "Título"
 type: bug
 weight: [int]
@@ -49,7 +53,7 @@ parent_id: [Master ID si es de componente]
 origen: [ID y reporte, si es deuda registrada]
 ---
 
-# [ID]: [Título]
+# {{ID}}: [Título]
 
 ## 🎯 Descripción del Fallo
 Causa raíz, comportamiento observado vs esperado
@@ -61,3 +65,9 @@ Causa raíz, comportamiento observado vs esperado
 ## 📋 Evidencias
 - Imágenes en `assets/`
 ```
+
+### 4. Registro en Git
+
+- Ejecuta `adevv alta bug --ficha RUTA_BORRADOR` desde el proyecto. Para una hija añade `--componente COMP --carpeta RUTA_CONFIGURADA` y declara `parent_id` en el borrador. Añade un `--adjunto RUTA` por cada evidencia nueva. El comando los copia a `assets/<ID>/` junto a la ficha e incluye los enlaces.
+- Declara en el borrador la versión indicada y usa `status: planned`. Para dejar el bug en backlog en cualquier rama, declara `version: ""` y `status: backlog`. Si omites la versión, el comando la infiere de la rama release/hotfix activa.
+- El comando asigna el ID bajo un bloqueo compartido por los worktrees y verifica el commit de la ficha y sus adjuntos. Comunica el ID, la rama y el hash que devuelve. Si falla, comunica el error y conserva el borrador para reintentar. Usa este comando para todas las altas, incluidas las creadas desde otras skills.

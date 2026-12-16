@@ -3,7 +3,7 @@
 import os
 import re
 import subprocess
-from adevv import release_tools
+from adevv import backlog, release_tools
 from adevv.revisiones import (
     motivo_informe,
     pendientes_cierre,
@@ -25,7 +25,16 @@ def resumen(root, version):
     ):
         filas = re.findall(patron, texto, re.MULTILINE | re.IGNORECASE)
         categorias.append(nombre + ":\n" + ("\n".join(filas)[:850] or "Sin entradas en la revisión."))
-    return "\n".join(categorias) + f"\nPara cerrar: /cerrar {version} confirmo\n/estado · /lanzar"
+    avisos = _avisos_fichas(root, version)
+    return "\n".join(categorias) + f"{avisos}\nPara cerrar: /cerrar {version} confirmo\n/estado · /lanzar"
+
+
+def _avisos_fichas(root, version):
+    try:
+        avisos = backlog.avisos_version(root, version)
+    except (backlog.AltaError, OSError) as error:
+        avisos = [f"No se pudieron comprobar las fichas de otros worktrees: {error}"]
+    return "".join(f"\n{aviso}" for aviso in avisos)
 
 
 def ejecutar(root, args, shell=False, timeout=120):
@@ -148,13 +157,14 @@ def cerrar(root, argumento, motor):
         publicar(root, rama, tag, cfg)
     except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as error:
         return f"No se completó el cierre: {error}"
+    avisos = _avisos_fichas(root, tag)
     pendientes = [
         i for i in motor.backlog(root) if i["status"] not in ("completed", "cancelled") and motor.vkey(i["version"])
     ]
     if not pendientes:
-        return f"{tag} publicada. FIN: no quedan tareas con versión pendientes."
+        return f"{tag} publicada. FIN: no quedan tareas con versión pendientes.{avisos}"
     try:
         motor.en_fondo(root, argumentos=[])
     except (OSError, RuntimeError, SystemExit) as error:
-        return f"{tag} publicada; relanzamiento pendiente: {error}. Reintenta con /lanzar."
-    return f"{tag} publicada. Lanzamiento solicitado en segundo plano."
+        return f"{tag} publicada; relanzamiento pendiente: {error}. Reintenta con /lanzar.{avisos}"
+    return f"{tag} publicada. Lanzamiento solicitado en segundo plano.{avisos}"
