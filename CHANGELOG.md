@@ -4,9 +4,12 @@ Todos los cambios relevantes de este proyecto se documentan en este archivo.
 
 ## [Sin publicar]
 
+## [1.3.10] - 2026-12-16
+
 ### Corregido
 
 - **T-ADV-0044**: los perfiles estrictos por rol conservan el modelo y el esfuerzo elegidos sin conmutar a reservas. `adevv orquestar --perfil-ficha ID` muestra los perfiles antes de ejecutar la tarea.
+- **B-ADV-0058**: `adevv orquestar --estado` reutiliza las rutas de las fichas que ya ha leído y evita recorrer de nuevo el backlog por cada revisión pendiente.
 
 ## [1.3.9] - 2026-12-08
 
