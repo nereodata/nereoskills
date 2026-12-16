@@ -15,6 +15,27 @@ Vista general del motor ligero de orquestación (`skills/orquestar/orquestar.py`
 
 Consulta los modelos y esfuerzos efectivos de desarrollo y revisión con `adevv orquestar --perfil-ficha ID`. La consulta no invoca agentes. En un perfil por rol, `perfil.estricto: true` vale para todos los roles fijados en esa ficha. Si un perfil estricto no está disponible, Adevv no cambia a una reserva ni escala el perfil. Las métricas separan `perfil_solicitado` del arnés, modelo y esfuerzo con que se lanzó cada intento.
 
+### Permisos y commits del bucle
+
+Desde la 1.3.11 el motor entrega las instrucciones al agente junto con su mandato. El agente trabaja en el directorio del proyecto, deja los archivos sin preparar y devuelve el control a Adevv. La misma política se aplica a los roles manuales y a cada reserva. El comando manual `--agente` deja la confirmación en manos de quien lo invoca.
+
+| Lanzador | Política |
+| --- | --- |
+| Codex | `workspace-write`, sin aprobaciones interactivas y sin red para los comandos del sandbox. |
+| Antigravity (`agy`) | `--sandbox` con reglas de sesión que deniegan ejecución fuera del sandbox, MCP y escritura en Git. |
+| Claude Code | `--restricted` y `dontAsk`, con herramientas de consulta y edición de archivos. No dispone de terminal para ejecutar pruebas. |
+| Gemini CLI y Cursor | Sin política de aislamiento implementada. El motor informa del bloqueo o prueba una reserva compatible si el perfil lo permite. |
+
+Usa `adevv orquestar --perfil-ficha ID` para comprobar los perfiles. `aislamiento_disponible` indica si Adevv tiene una política para el lanzador. La CLI instalada debe admitir esas opciones. La conversación de Telegram conserva su política de solo lectura.
+
+Antes de invocar el agente, el motor comprueba la rama, el commit de partida y el estado del repositorio. Usa un árbol de trabajo dedicado al bucle. Mientras haya un paso en curso, no edites ese mismo árbol porque Git no identifica al autor de cada edición sin confirmar.
+
+Al terminar, Adevv comprueba la ficha y las rutas cambiadas. Rechaza enlaces, secretos reconocibles por el nombre, cambios en otras fichas maestras o informes durante desarrollo y modificaciones del índice. Ejecuta Ruff sobre los archivos Python modificados si está disponible y comprueba el diff preparado. El commit local incluye las rutas validadas. El motor verifica el padre, las rutas y el estado final, y registra el hash en las métricas. Las revisiones solo pueden confirmar sus informes.
+
+Si el paso se detiene, consulta `git status`, `git diff` y `git diff --cached`. Revisa las ediciones pendientes y completa o aparta el trabajo antes de relanzar. Un error del arnés con ediciones pendientes detiene las reservas. No se publica nada durante la entrega.
+
+El aislamiento del agente no convierte todo el proceso de Adevv en un entorno aislado. El motor sigue ejecutando Git local, los hooks del repositorio y la suite de cierre configurada por el proyecto. Ejecuta el bucle en proyectos de confianza y comprueba su configuración de validación.
+
 ## 2. Flujo del bucle
 
 ```mermaid

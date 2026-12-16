@@ -24,12 +24,69 @@ except ImportError:
 from adevv.registro_metricas import leer_registros, registrar as escribir_registro
 from adevv.yaml_lite import load_yaml
 
+_HERRAMIENTAS_CLAUDE = "Read,Glob,Grep,Edit,Write"
+_PERMISOS_AGY = json.dumps(
+    {
+        "permissions": {
+            "allow": ["read_file(.)", "write_file(.)"],
+            "deny": [
+                "unsandboxed(*)",
+                "mcp(*)",
+                "read_url(*)",
+                "execute_url(*)",
+                "write_file(.git)",
+                "write_file(.git/**)",
+                "write_file(**/.git/**)",
+                "write_file(.env)",
+                "write_file(.env.*)",
+                "read_file(.env)",
+                "read_file(.env.*)",
+            ],
+        }
+    },
+    separators=(",", ":"),
+)
+
+# Una sola política para el bucle, las reservas y las invocaciones manuales.
 ARNESES = {
-    "claude": ["claude", "-p", "--verbose", "--dangerously-skip-permissions", "--output-format", "stream-json"],
-    "codex": ["codex", "exec", "--dangerously-bypass-approvals-and-sandbox", "--json", "-"],
-    "gemini": ["gemini", "--yolo", "-p", "{prompt}"],
-    "cursor": ["cursor-agent", "-p", "--force", "{prompt}"],
-    "agy": ["agy", "-p", "{prompt}", "--dangerously-skip-permissions", "--output-format", "stream-json"],
+    "claude": [
+        "claude",
+        "-p",
+        "--verbose",
+        "--restricted",
+        "--strict-mcp-config",
+        "--permission-mode",
+        "dontAsk",
+        "--permission-prompts",
+        "none",
+        "--tools",
+        _HERRAMIENTAS_CLAUDE,
+        "--allowedTools",
+        _HERRAMIENTAS_CLAUDE,
+        "--disallowedTools",
+        "Read(.env),Read(.env.*),Edit(.env),Edit(.env.*)",
+        "--output-format",
+        "stream-json",
+    ],
+    "codex": [
+        "codex",
+        "exec",
+        "--json",
+        "--ignore-user-config",
+        "--ignore-rules",
+        "-c",
+        'approval_policy="never"',
+        "-c",
+        "features.hooks=false",
+        "-c",
+        "sandbox_workspace_write.network_access=false",
+        "-c",
+        "sandbox_workspace_write.writable_roots=[]",
+        "--sandbox",
+        "workspace-write",
+        "-",
+    ],
+    "agy": ["agy", "--sandbox", "--settings", _PERMISOS_AGY, "--output-format", "stream-json", "-p", "{prompt}"],
 }
 NIVELES = ("sencilla", "media", "dificil")
 DESARROLLO = {"task-dev", "bug-fix", "resolver-version"}
@@ -175,6 +232,7 @@ def perfil_visible(cfg: dict) -> dict:
         "modelo": cfg.get("model") or "predeterminado",
         "esfuerzo": cfg.get("effort"),
         "admite_esfuerzo": admite_esfuerzo(cfg.get("harness", "agy")),
+        "aislamiento_disponible": cfg.get("harness", "agy") in ARNESES,
         "fijado_por_ficha": bool(cfg.get("fijado_por_ficha")),
         "estricto": bool(cfg.get("estricto")),
         "permite_reservas": not bool(cfg.get("estricto")),
@@ -228,42 +286,17 @@ def con_modelo(cmd: list[str], harness: str, cfg: dict, sesion: str | None = Non
 
 
 def base_comando_agente(harness: str, prompt: str, sesion: str | None = None) -> list[str] | None:
-    if harness == "claude":
-        return [
-            "claude",
-            *(["--resume", sesion] if sesion else []),
-            "-p",
-            "--verbose",
-            "--dangerously-skip-permissions",
-            "--output-format",
-            "stream-json",
-        ]
-    if harness == "codex":
-        if sesion:
-            return [
-                "codex",
-                "exec",
-                "resume",
-                sesion,
-                "--json",
-                "-c",
-                'approval_policy="never"',
-                "-c",
-                'sandbox_mode="workspace-write"',
-                "-",
-            ]
-        return ["codex", "exec", "--json", "-c", 'approval_policy="never"', "--sandbox", "workspace-write", "-"]
-    if harness == "agy":
-        return [
-            "agy",
-            *(["--conversation", sesion] if sesion else []),
-            "--dangerously-skip-permissions",
-            "--output-format",
-            "stream-json",
-            "-p",
-            prompt,
-        ]
-    return None
+    if harness not in ARNESES:
+        return None
+    cmd = [prompt if tok == "{prompt}" else tok for tok in ARNESES[harness]]
+    if sesion:
+        if harness == "codex":
+            cmd[2:2] = ["resume", sesion]
+            i = cmd.index("--sandbox")
+            cmd[i : i + 2] = ["-c", 'sandbox_mode="workspace-write"']
+        else:
+            cmd[1:1] = ["--resume" if harness == "claude" else "--conversation", sesion]
+    return cmd
 
 
 def acceso_suscripcion_denegado(harness: str, salida: str) -> bool:
@@ -897,6 +930,8 @@ def lanzar(
         metricas["duracion_s"] = dur
         if cierre_forzado:
             metricas["cierre_forzado"] = True
-        if codigo != 0 or es_err_final:
+        if es_err_final and codigo == 0:
+            codigo = 1
+        if codigo != 0:
             metricas["error"] = True
         return codigo, metricas, limpia or combinada

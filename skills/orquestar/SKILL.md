@@ -14,7 +14,7 @@ description: Lleva un producto de la idea a su última tarea sin parar. Invocada
 - **Preguntas humanas pendientes:** `adevv orquestar --preguntas` y `adevv orquestar --responder <Q-ID> "<respuesta>"`
 
 ## Modo orquestado (cuando te invoca el bucle)
-1. **Un solo paso:** ejecuta únicamente el paso recibido y haz `git commit` dejando el árbol limpio.
+1. **Un solo paso:** trabaja únicamente en el proyecto. Verifica los cambios y déjalos sin preparar. El motor gestiona la rama, el índice y el commit local. Esta regla prevalece sobre las indicaciones de Git de las skills interactivas. No pidas más permisos ni desactives el aislamiento.
 2. **Autonomía sin ceremonias:** sigue la política activa (`PROJECT.md` o política base). Si un bloqueo externo real impide avanzar sin decisión humana, regístralo con `adevv orquestar --preguntar <ID> "<pregunta concreta>"` y termina.
 3. **Verificación focalizada con caché:** usa `adevv orquestar --verificar "<comando>"` (cacheado por huella de producto: editar documentos de plan o revisión no invalida las pruebas).
 
@@ -23,10 +23,10 @@ description: Lleva un producto de la idea a su última tarea sin parar. Invocada
 | `ciclo-requisitos` | Ejecuta `/ciclo-requisitos` sobre `<docs>/requirements.md` sin preguntas interactivas | existe `<docs>/req_analysis.md` |
 | `platform-plan` | Ejecuta `/platform-plan` | existe `<docs>/platform_plan.md` |
 | `work-plan` | Ejecuta `/work-plan` dejando tareas con `version` y `depende_de` | existe `<docs>/work_plan.md` |
-| `start-version` | Ejecuta `/start-version` con la versión indicada | rama `release/vX.Y` activa |
-| `task-dev` | Ejecuta `/task-dev <ID>` | ficha en `status: completed` y commit limpio |
-| `bug-fix` | Ejecuta `/bug-fix <ID>` | ficha en `status: completed` y commit limpio |
-| `resolver-version` | Resuelve los hallazgos bloqueantes de `docs/review/versions/<V>-arquitectura.md` (o escala con `--preguntar <V>`) | correcciones verificadas y commit limpio |
+| `start-version` | Actualiza los manifiestos con la versión indicada | manifiestos alineados en el árbol de trabajo |
+| `task-dev` | Ejecuta `/task-dev <ID>` | ficha en `status: completed` y cambios verificados |
+| `bug-fix` | Ejecuta `/bug-fix <ID>` | ficha en `status: completed` y cambios verificados |
+| `resolver-version` | Resuelve los hallazgos bloqueantes de `docs/review/versions/<V>-arquitectura.md` (o escala con `--preguntar <V>`) | correcciones verificadas |
 | `revisar-producto` | Ejecuta `/revisar-producto` sobre la versión | `vX.Y-producto.md` con `**Decisión:** PENDIENTE` |
 | `aplicar-producto` | Ejecuta `/revisar-producto` (`aplicar-producto`) | `**Decisión:** APLICADA` |
 

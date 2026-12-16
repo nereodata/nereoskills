@@ -4,6 +4,10 @@ Todos los cambios relevantes de este proyecto se documentan en este archivo.
 
 ## [Sin publicar]
 
+### Seguridad
+
+- **T-ADV-0045**. Los agentes de desarrollo y revisión usan permisos restringidos. El motor valida las ediciones y crea el commit local de cada paso. Consulta la [guía de permisos y recuperación](docs/orquestacion.md#permisos-y-commits-del-bucle).
+
 ## [1.3.10] - 2026-12-16
 
 ### Corregido
