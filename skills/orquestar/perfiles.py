@@ -289,6 +289,9 @@ def base_comando_agente(harness: str, prompt: str, sesion: str | None = None) ->
     if harness not in ARNESES:
         return None
     cmd = [prompt if tok == "{prompt}" else tok for tok in ARNESES[harness]]
+    if harness == "codex" and os.name == "nt":
+        # Al ignorar config.toml, Codex en Windows puede degradar workspace-write a solo lectura.
+        cmd[2:2] = ["-c", 'windows.sandbox="elevated"']
     if sesion:
         if harness == "codex":
             cmd[2:2] = ["resume", sesion]
