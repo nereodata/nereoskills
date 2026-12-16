@@ -157,7 +157,23 @@ def rol_de(
             )
             if isinstance(override, dict):
                 elegido = {**elegido, **override}
+                if perf.get("estricto") is True or override.get("estricto") is True:
+                    elegido["estricto"] = True
+                    elegido.pop("reserva", None)
+                elegido["fijado_por_ficha"] = True
     return rol, elegido
+
+
+def perfil_visible(cfg: dict) -> dict:
+    """Describe el perfil resuelto sin exponer argumentos ni configuración privada."""
+    return {
+        "arnes": cfg.get("harness", "agy"),
+        "modelo": cfg.get("model") or "predeterminado",
+        "esfuerzo": cfg.get("effort"),
+        "fijado_por_ficha": bool(cfg.get("fijado_por_ficha")),
+        "estricto": bool(cfg.get("estricto")),
+        "permite_reservas": not bool(cfg.get("estricto")),
+    }
 
 
 def extraer_perfil(texto: str) -> tuple[str, dict | None, str | None]:

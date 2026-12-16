@@ -144,6 +144,71 @@ class OrquestadorLigeroTests(unittest.TestCase):
             self.assertEqual(motor.verificar(self.root, "python -m unittest"), 0)
             self.assertEqual(len(ejecuciones), 2)
 
+    def test_perfil_estricto_por_rol_no_conmuta_ni_reduce_esfuerzo(self):
+        iid = "T-DEM-0348"
+        reserva = [{"harness": "agy", "model": "gemini-reserva", "effort": "low"}]
+        self.escribir(
+            "orchestration.json",
+            json.dumps({rol: {"harness": "agy", "reserva": reserva} for rol in ("artemisa", "hades")}),
+        )
+        self.tarea(
+            iid,
+            extra="perfil: {estricto: true, artemisa: {harness: codex, model: gpt-6.3-astra, effort: max}, "
+            "hades: {harness: agy, model: gemini-4-neon, effort: high}}\n",
+        )
+        for rol, paso, arnes, modelo, esfuerzo in (
+            ("artemisa", "task-dev", "codex", "gpt-6.3-astra", "max"),
+            ("hades", "revisar-tarea", "agy", "gemini-4-neon", "high"),
+        ):
+            for resultado in (0, 1):
+                with (
+                    self.subTest(rol=rol, resultado=resultado),
+                    patch.object(motor, "buscar_ejecutable", side_effect=lambda exe: exe),
+                    patch.object(
+                        motor, "lanzar", side_effect=lambda *_a, **_kw: (resultado, {"modelos": {}}, "HTTP 503")
+                    ) as lanzar,
+                ):
+                    codigo, registro, _ = motor._invocar_con_reservas(self.root, rol, paso, iid, "haz la ficha")
+                    self.assertEqual(codigo, resultado)
+                    self.assertEqual(lanzar.call_count, 1)
+                    cmd, _, usado = lanzar.call_args.args
+                    self.assertEqual(usado, arnes)
+                    self.assertIn(modelo, cmd)
+                    self.assertIn(f'model_reasoning_effort="{esfuerzo}"' if arnes == "codex" else esfuerzo, cmd)
+                    self.assertEqual(registro["modelo"], modelo)
+                    self.assertEqual(registro["esfuerzo"], esfuerzo)
+                    self.assertEqual(registro["perfil_solicitado"]["modelo"], modelo)
+
+        with (
+            patch.object(motor, "configuraciones_con_cuota", return_value=[]),
+            patch.object(motor, "lanzar") as lanzar,
+        ):
+            codigo, registro, aviso = motor._invocar_con_reservas(
+                self.root, "artemisa", "task-dev", iid, "haz la ficha"
+            )
+            self.assertEqual(codigo, 75)
+            self.assertTrue(registro["sin_cuota"])
+            self.assertIn("gpt-6.3-astra", aviso)
+            lanzar.assert_not_called()
+
+        with (
+            patch.object(motor, "buscar_ejecutable", side_effect=lambda exe: None if exe == "codex" else exe),
+            patch.object(motor, "registrar_ausencia"),
+            patch.object(motor, "lanzar") as lanzar,
+        ):
+            codigo, _, aviso = motor._invocar_con_reservas(self.root, "artemisa", "task-dev", iid, "haz la ficha")
+            self.assertEqual(codigo, 127)
+            self.assertIn("codex", aviso)
+            lanzar.assert_not_called()
+
+        salida = io.StringIO()
+        with patch("sys.stdout", salida):
+            self.assertEqual(motor.main(["--root", str(self.root), "--perfil-ficha", iid]), 0)
+        consulta = json.loads(salida.getvalue())
+        self.assertEqual(consulta["artemisa"]["modelo"], "gpt-6.3-astra")
+        self.assertEqual(consulta["hades"]["esfuerzo"], "high")
+        self.assertFalse(consulta["hades"]["permite_reservas"])
+
     def test_modelos_dificultad_perfil_cuota_y_conmutacion_a_reserva(self):
         cfg = {
             "artemisa": {

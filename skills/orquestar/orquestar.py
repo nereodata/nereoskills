@@ -861,17 +861,26 @@ def _invocar_con_reservas(
     """Ejecuta un rol probando reservas ante cuota agotada, acceso denegado, timeout/inactividad o arnés ausente."""
     dif = perfiles.dificultad_de(root, iid, fichero_de)
     _, cfg_base = perfiles.rol_de(root, paso, dificultad=dif, iid=iid, fichero_fn=fichero_de, rol_explicito=rol)
+    solicitado = perfiles.perfil_visible(cfg_base)
+    contexto_perfil = {"perfil_solicitado": solicitado} if iid else {}
     if cmd_override:
+        if cfg_base.get("estricto"):
+            return 1, {**contexto_perfil, "modelos": {}}, "Perfil estricto: no se admite un comando alternativo."
         codigo, m, salida = lanzar(cmd_override, root, "custom")
-        return codigo, {**m, "arnes": "custom", "modelo": "custom"}, salida
+        return codigo, {**m, **contexto_perfil, "arnes": "custom", "modelo": "custom"}, salida
 
     cfg_root = config(root)
     candidatos = [cfg_base] if cfg_base.get("estricto") else [cfg_base] + lista_reservas(cfg_base)
     disponibles = configuraciones_con_cuota(root, candidatos)
     if not disponibles:
-        return 75, {"sin_cuota": True, "modelos": {}}, "Todos los candidatos del rol están en espera de cuota."
+        motivo = (
+            f"Perfil estricto: {solicitado['arnes']}/{solicitado['modelo']} está en espera de cuota."
+            if solicitado["estricto"]
+            else "Todos los candidatos del rol están en espera de cuota."
+        )
+        return 75, {**contexto_perfil, "sin_cuota": True, "modelos": {}}, motivo
 
-    ultimo_ausente = (1, {"modelos": {}}, "Sin candidatos ejecutables.")
+    ultimo_ausente = (1, {**contexto_perfil, "modelos": {}}, "Sin candidatos ejecutables.")
     ultimo_operacional: tuple[int, dict, str] | None = None
     ultimo_cuota: tuple[int, dict, str] | None = None
     ultimo_denegado: tuple[int, dict, str] | None = None
@@ -905,9 +914,15 @@ def _invocar_con_reservas(
         exe = buscar_ejecutable(plantilla[0])
         if not exe:
             registrar_ausencia(root, paso, idx, cand)
-            ultimo_ausente = (127, {"modelos": {}}, f"Arnés ausente: {plantilla[0]}")
+            ultimo_ausente = (127, {**contexto_perfil, "modelos": {}}, f"Arnés ausente: {plantilla[0]}")
             continue
 
+        if cand is not cfg_base and solicitado["fijado_por_ficha"]:
+            print(
+                f"[orquestar] AVISO: {paso} {iid}, usando reserva {harness}/{modelo} "
+                f"en vez de {solicitado['arnes']}/{solicitado['modelo']}.",
+                flush=True,
+            )
         base_cmd = [exe] + [(prompt_final if tok == "{prompt}" else tok) for tok in plantilla[1:]]
         cmd = con_modelo(base_cmd, harness, cand)
         entrada = None if "{prompt}" in plantilla[1:] else prompt_final
@@ -937,8 +952,7 @@ def _invocar_con_reservas(
         codigo, m, salida = lanzar(
             cmd, root, harness, entrada=entrada, timeout=timeout, env=env, inactividad=inactividad, modelo=modelo
         )
-        m["arnes"] = harness
-        m["modelo"] = modelo
+        m.update(contexto_perfil, arnes=harness, modelo=modelo, esfuerzo=cand.get("effort"))
 
         if codigo == 0:
             _volcar_intermedios()
@@ -1957,6 +1971,16 @@ def bucle(
                         nota = ""
                         if n > reintentos:
                             dif_actual = perfiles.dificultad_de(root, arg, fichero_de)
+                            paso_dev = "bug-fix" if arg.startswith("B-") else "task-dev"
+                            estricto = any(
+                                perfiles.rol_de(root, paso_rol, dif_actual, arg, fichero_de)[1].get("estricto")
+                                for paso_rol in ("revisar-tarea", paso_dev)
+                            )
+                            if estricto:
+                                msg = f"{arg}: {n} rechazos de Hades; se detiene sin escalar el perfil estricto."
+                                print(f"[orquestar] PARAR: {msg}", flush=True)
+                                avisar(root, "bloqueo", msg)
+                                return 1
                             nueva_dif = _siguiente_dificultad(dif_actual)
                             fallos_par[("rechazo", arg)] = 0
                             if nueva_dif:
@@ -2137,6 +2161,7 @@ def main(argv: list[str] | None = None) -> int:
         "--agente", choices=("atenea", "artemisa", "hades", "clio", "cronos"), help="invoca directamente a un rol"
     )
     ap.add_argument("--revision", help=argparse.SUPPRESS)
+    ap.add_argument("--perfil-ficha", metavar="ID", help="muestra los perfiles efectivos de la ficha sin ejecutarla")
     ap.add_argument("--prompt", help="texto del prompt para --agente")
     ap.add_argument("--prompt-file", type=Path, help="fichero con el prompt para --agente")
     ap.add_argument("--preguntas", action="store_true", help="lista preguntas humanas pendientes")
@@ -2173,6 +2198,19 @@ def main(argv: list[str] | None = None) -> int:
             (root / PID).unlink(missing_ok=True)
             (root / PARADA).unlink(missing_ok=True)
             print("[orquestar] no hay ningún bucle en marcha.")
+        return 0
+    if a.perfil_ficha:
+        ficha = fichero_de(root, a.perfil_ficha)
+        if not ficha:
+            print(f"Ficha no encontrada: {a.perfil_ficha}", file=sys.stderr)
+            return 2
+        dif = perfiles.dificultad_de(root, a.perfil_ficha, fichero_de)
+        paso = "bug-fix" if a.perfil_ficha.startswith("B-") else "task-dev"
+        resueltos = {}
+        for rol, paso_rol in (("artemisa", paso), ("hades", "revisar-tarea")):
+            _, cfg = perfiles.rol_de(root, paso_rol, dif, a.perfil_ficha, fichero_de, rol_explicito=rol)
+            resueltos[rol] = perfiles.perfil_visible(cfg)
+        print(json.dumps(resueltos, indent=2, ensure_ascii=False))
         return 0
     if a.agentes:
         print(informe_agentes(root))

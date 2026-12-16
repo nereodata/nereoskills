@@ -4,8 +4,8 @@ title: "Garantizar el modelo y razonamiento elegidos para cada tarea"
 type: funcional
 weight: 130
 dificultad: dificil
-version: ""
-status: backlog
+version: "v1.3.10"
+status: completed
 depende_de: [T-ADV-0031]
 created_at: 2026-12-16
 updated_at: 2026-12-16
@@ -23,9 +23,13 @@ En Adevv 1.3.9, la comprobación previa de Aprexx T-APX-0348 leyó `perfil.estri
 
 ## Criterios de aceptación
 
-- [ ] **CA-M-1** El mismo perfil de tarea fija arnés, modelo y esfuerzo efectivos tanto en el bucle como al lanzar un agente para esa ficha, incluidas las revisiones independientes. Verificar los argumentos que recibe cada arnés; el esfuerzo no se rebaja ni se ignora en silencio.
-- [ ] **CA-M-2** Con `perfil.estricto: true`, un problema de cuota, modelo o arnés no deriva a reservas ni a escaladas. La tarea queda en espera o bloqueada con una causa visible; no se registra una implementación ni un dictamen como realizados. Sin modo estricto, se conserva el comportamiento de reserva previsto y se informa de la sustitución.
-- [ ] **CA-M-3** Antes del arranque se puede comprobar el perfil resuelto por rol, incluido si se permite sustitución. El registro distingue el perfil pedido del que se ejecutó y permite identificar el motivo cuando ninguno arrancó.
-- [ ] **CA-M-4** Cubrir el caso de la 0348 con lanzadores simulados y reservas disponibles, tanto cuando los modelos elegidos funcionan como cuando fallan. Verificar que en modo estricto nunca se invoca a una reserva.
+- [x] **CA-M-1** El mismo perfil de tarea fija arnés, modelo y esfuerzo efectivos tanto en el bucle como al lanzar un agente para esa ficha, incluidas las revisiones independientes. Verificar los argumentos que recibe cada arnés; el esfuerzo no se rebaja ni se ignora en silencio.
+- [x] **CA-M-2** Con `perfil.estricto: true`, un problema de cuota, modelo o arnés no deriva a reservas ni a escaladas. La tarea queda en espera o bloqueada con una causa visible; no se registra una implementación ni un dictamen como realizados. Sin modo estricto, se conserva el comportamiento de reserva previsto y se informa de la sustitución.
+- [x] **CA-M-3** Antes del arranque se puede comprobar el perfil resuelto por rol, incluido si se permite sustitución. El registro distingue el perfil pedido del que se ejecutó y permite identificar el motivo cuando ninguno arrancó.
+- [x] **CA-M-4** Cubrir el caso de la 0348 con lanzadores simulados y reservas disponibles, tanto cuando los modelos elegidos funcionan como cuando fallan. Verificar que en modo estricto nunca se invoca a una reserva.
 
 Fuera de alcance: cambiar las políticas de permisos de los lanzadores o implementar Aprexx 1.9.
+
+## Verificación local
+
+Se reprodujo la sustitución en los dos roles y se comprobó el arreglo con arneses simulados: éxito, fallo técnico, cuota agotada y arnés ausente. La consulta en solo lectura de T-APX-0348 confirma Astra 6.3 en `max` y Neón en `high`, sin reservas en ninguno. Pasaron 174 pruebas de la suite y la regresión ampliada, además de Ruff y la comprobación del diff. No se invocaron proveedores ni se actualizó la instalación activa.
