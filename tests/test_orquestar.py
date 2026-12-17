@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from tests import aislamiento_telegram  # noqa: F401
 
@@ -262,7 +262,7 @@ class OrquestadorLigeroTests(unittest.TestCase):
 
         with patch.object(motor, "buscar_ejecutable", return_value="agy"), patch.object(motor, "lanzar") as lanzar:
             for resultado in ((1, {}, "**Veredicto:** APROBADO"), (0, {}, ""), fallo_parcial):
-                lanzar.side_effect = resultado if callable(resultado) else [resultado]
+                lanzar.side_effect = resultado if callable(resultado) else [resultado, resultado]
                 estado, _ = motor._ejecutar_revision_directa(self.root, "revisar-tarea", iid, "release/v0.1")
                 self.assertEqual(estado, "SIN_PROGRESO")
                 self.assertNotIn("veredicto", motor.leer_metricas(self.root)[-1])
@@ -363,7 +363,7 @@ class OrquestadorLigeroTests(unittest.TestCase):
         llamadas_rol = []
         ejecuciones_suite = []
 
-        def fake_invocar(root, rol, paso, iid, prompt, cmd_override=None):
+        def fake_invocar(root, rol, paso, iid, prompt, cmd_override=None, **kw):
             llamadas_rol.append((rol, paso, iid))
             if paso == "revisar-tarea":
                 self.escribir(
@@ -426,7 +426,7 @@ class OrquestadorLigeroTests(unittest.TestCase):
         comando = f'"{sys.executable}" suite.py'
         pasos = []
 
-        def fake_invocar(root, rol, paso, iid, prompt, cmd_override=None):
+        def fake_invocar(root, rol, paso, iid, prompt, cmd_override=None, **kw):
             pasos.append((rol, paso, iid))
             if paso == "bug-fix":
                 ficha = motor.fichero_de(root, iid)
@@ -471,7 +471,7 @@ class OrquestadorLigeroTests(unittest.TestCase):
         dificultades = []
         revisiones = []
 
-        def fake_invocar(root, rol, paso, iid, prompt, cmd_override=None):
+        def fake_invocar(root, rol, paso, iid, prompt, cmd_override=None, **kw):
             if paso == "bug-fix":
                 self.assertEqual(iid, "B-DEM-0001")
                 ficha = motor.fichero_de(root, iid)
@@ -512,18 +512,21 @@ class OrquestadorLigeroTests(unittest.TestCase):
             f"**Veredicto:** APROBADO\nProducto revisado: {huella_anterior}\n",
         )
 
-        def revision_interrumpida(root, rol, paso, iid, prompt, cmd_override=None):
+        def revision_interrumpida(root, rol, paso, iid, prompt, cmd_override=None, **kw):
             with informe.open("a", encoding="utf-8") as anterior:
                 anterior.write("\nUna nota parcial.\n")
             return 1, {}, "La revisión se interrumpió."
 
-        def revision_sin_dictamen(root, rol, paso, iid, prompt, cmd_override=None):
+        def revision_sin_dictamen(root, rol, paso, iid, prompt, cmd_override=None, **kw):
             return 0, {}, "El informe anterior contiene **Veredicto:** APROBADO."
 
-        def revision_nueva(root, rol, paso, iid, prompt, cmd_override=None):
+        def revision_nueva(root, rol, paso, iid, prompt, cmd_override=None, **kw):
             ruta = prompt.split("Escribe el informe en `", 1)[1].split("`", 1)[0]
             self.assertNotEqual(root / ruta, informe)
+            self.assertIn(root / ruta, kw["informes"])
+            huella_previa = motor.supervision.huella(root, iid, kw["informes"])
             (root / ruta).write_text("**Veredicto:** APROBADO\n\nDictamen nuevo.\n", encoding="utf-8")
+            self.assertNotEqual(motor.supervision.huella(root, iid, kw["informes"]), huella_previa)
             return 0, {}, "Informe guardado."
 
         with patch.object(motor, "_invocar_con_reservas", side_effect=revision_interrumpida) as invocar:
@@ -545,7 +548,7 @@ class OrquestadorLigeroTests(unittest.TestCase):
         dificultades_dev = []
         rechazos = 0
 
-        def fake_invocar(root, rol, paso, iid, prompt, cmd_override=None):
+        def fake_invocar(root, rol, paso, iid, prompt, cmd_override=None, **kw):
             nonlocal rechazos
             if paso == "revisar-tarea":
                 rechazos += 1
@@ -581,7 +584,7 @@ class OrquestadorLigeroTests(unittest.TestCase):
     def test_rechazo_hades_bloquea_si_pide_humano_explicitamente(self):
         self.tarea("T-DEM-0001", "completed")
 
-        def fake_invocar(root, rol, paso, iid, prompt, cmd_override=None):
+        def fake_invocar(root, rol, paso, iid, prompt, cmd_override=None, **kw):
             self.escribir(
                 "docs/review/code_reviews/T-DEM-0001-code-review.md",
                 "**Veredicto:** RECHAZADO\n- 🔴 **CRÍTICO** (para: humano): Falta credencial externa.\n",
@@ -647,6 +650,133 @@ class OrquestadorLigeroTests(unittest.TestCase):
         self.assertTrue(ok, msg)
         self.assertIn("T-AFN-0006 vuelve a planned", msg)
         self.assertEqual(motor.frontmatter(motor.fichero_de(self.root, "T-AFN-0006"))["status"], "planned")
+
+    def test_supervisa_cada_quince_minutos_y_continua_una_hora_con_avances_en_disco(self):
+        reloj = Mock()
+        reloj.monotonic.return_value = 0
+        proceso = Mock(stdout=io.BytesIO(), stderr=io.BytesIO(), returncode=0)
+        proceso.poll.side_effect = lambda: None if reloj.monotonic() <= 3600 else 0
+
+        def avanzar(_):
+            reloj.monotonic.return_value += 900
+            self.escribir("avance.py", f"paso = {reloj.monotonic()}")
+
+        reloj.sleep.side_effect = avanzar
+        with (
+            patch.object(motor.perfiles, "time", reloj),
+            patch.object(motor.perfiles, "_proceso_agrupado") as grupo,
+            patch.object(motor.perfiles, "_terminar_arbol_proceso") as terminar,
+        ):
+            grupo.return_value.__enter__.return_value = proceso
+            codigo, datos, _ = motor.lanzar(
+                ["codex"], self.root, "codex", timeout=motor.TIMEOUT_PASO_S, inactividad=900
+            )
+        self.assertEqual(codigo, 0)
+        self.assertGreater(datos["duracion_s"], 3600)
+        terminar.assert_not_called()
+        eventos = motor.leer_metricas(self.root)
+        self.assertEqual([x["transcurrido_s"] for x in eventos], [900, 1800, 2700, 3600])
+        self.assertTrue(all(x["decision"] == "continuar" and x["cambios"] for x in eventos))
+
+    def test_supervision_corta_bucle_con_salida_y_comandos_repetidos(self):
+        programa = (
+            "import json,time,sys\n"
+            "for i in range(500):\n"
+            " print(json.dumps({'type':'item.completed','item':{'type':'command_execution',"
+            "'id':i,'command':'test','exit_code':0}}),flush=True)\n"
+            " print('latido',i,file=sys.stderr,flush=True)\n"
+            " time.sleep(0.01)\n"
+        )
+        with patch.object(motor.supervision, "INTERVALO_S", 0.4):
+            codigo, datos, _ = motor.lanzar(
+                [sys.executable, "-c", programa], self.root, "codex", timeout=4, inactividad=2
+            )
+        self.assertEqual(codigo, 124)
+        self.assertTrue(datos["sin_progreso"])
+        eventos = motor.leer_metricas(self.root)
+        self.assertEqual(eventos[-1]["diagnostico"], "sin_progreso")
+        self.assertTrue(eventos[-1]["actividad"])
+        self.assertEqual(eventos[-1]["decision"], "interrumpir")
+        self.assertTrue(any(x["operaciones_nuevas"] == 1 for x in eventos))
+
+    def test_supervision_lectura_ignora_ids_y_distingue_operaciones_nuevas(self):
+        for evento in (
+            lambda ruta: {
+                "type": "item.completed",
+                "item": {"type": "mcp_tool_call", "tool": "leer", "arguments": {"ruta": ruta}},
+            },
+            lambda ruta: {
+                "type": "assistant",
+                "message": {"content": [{"type": "tool_use", "name": "Read", "input": {"file_path": ruta}}]},
+            },
+            lambda ruta: {"event": "step_update", "step_update": {"tool": "read_file", "path": ruta}},
+        ):
+            progreso = motor.supervision.Progreso(lambda: None)
+            for idx, (ruta, esperado) in enumerate([("a", True), ("a", False), ("b", True), ("a", False)]):
+                progreso.observar({"id": idx, **evento(ruta)})
+                self.assertEqual(progreso.evaluar()["progreso"], esperado)
+
+    def test_agente_reintenta_solo_mientras_cambia_la_huella_y_avisa_una_vez(self):
+        def ejecutar(cmd, root, arnes, **kw):
+            if lanzar.call_count == 2:
+                self.escribir("avance.py", "x = 2")
+            return 1, {"sesion": "hilo-1"}, f"HTTP 503 request {lanzar.call_count}"
+
+        with (
+            patch.object(motor, "buscar_ejecutable", return_value="agy"),
+            patch.object(motor, "lanzar", side_effect=ejecutar) as lanzar,
+            patch.object(motor, "avisar") as aviso,
+            patch.object(motor, "_dormir_con_espera", side_effect=AssertionError("espera técnica")),
+        ):
+            self.assertEqual(motor.main(["--root", str(self.root), "--agente", "artemisa", "--prompt", "continúa"]), 1)
+        self.assertEqual(lanzar.call_count, 3)
+        self.assertIn("hilo-1", lanzar.call_args.args[0])
+        aviso.assert_called_once()
+        self.assertIn("fallo repetido", aviso.call_args.args[-1])
+        eventos = motor.leer_metricas(self.root)
+        self.assertEqual([x["decision"] for x in eventos], ["reintentar", "reintentar", "parar"])
+
+    def test_agente_bloqueado_no_prueba_reservas_ni_reintenta(self):
+        self.escribir("orchestration.json", '{"artemisa":{"harness":"agy","reserva":[{"harness":"codex"}]}}')
+        for codigo, salida in [(1, "401 token caducado"), (0, "pendiente_de: humano. Falta elegir región")]:
+            with (
+                patch.object(motor, "buscar_ejecutable", side_effect=lambda exe: exe),
+                patch.object(motor, "lanzar", return_value=(codigo, {}, salida)) as lanzar,
+                patch.object(motor, "avisar") as aviso,
+            ):
+                self.assertEqual(motor.agente(self.root, "artemisa", "prueba"), 1)
+                lanzar.assert_called_once()
+                aviso.assert_called_once()
+                self.assertIn(salida, aviso.call_args.args[-1])
+                self.assertEqual(motor.leer_metricas(self.root)[-1]["diagnostico"], "intervencion")
+
+    def test_plazos_explicitos_del_perfil_proyecto_y_entorno(self):
+        plazos = motor.perfiles.plazos_arnes
+        with patch.dict(motor.os.environ, ORQUESTAR_TIMEOUT_S="1200", ORQUESTAR_INACTIVIDAD_S="80"):
+            self.assertEqual(plazos({}, {}), (1200, 80))
+            proyecto = {"timeout_s": 2700, "inactividad_s": 120}
+            self.assertEqual(plazos({}, proyecto), (2700, 120))
+            self.assertEqual(plazos({"timeout_s": 0, "inactividad_s": 60}, proyecto), (None, 60))
+
+    def test_parar_inhibe_reintentos_y_reservas(self):
+        self.escribir("orchestration.json", '{"artemisa":{"harness":"agy","reserva":[{"harness":"codex"}]}}')
+        self.tarea("T-DEM-0001")
+
+        def detener(*args, **kwargs):
+            (self.root / motor.PARADA).touch()
+            return 1, {}, "HTTP 503"
+
+        with (
+            patch.object(motor, "buscar_ejecutable", side_effect=lambda exe: exe),
+            patch.object(motor, "lanzar", side_effect=detener) as lanzar,
+            patch.object(motor, "git", return_value="release/v0.1"),
+            patch.object(motor, "avisar") as aviso,
+        ):
+            self.assertEqual(motor.bucle(self.root), 0)
+        lanzar.assert_called_once()
+        aviso.assert_not_called()
+        self.assertEqual(motor.leer_metricas(self.root)[-1]["diagnostico"], "parada_solicitada")
+        self.assertFalse((self.root / motor.PARADA).exists())
 
     def test_lanzar_timeout_devuelve_124_y_corta_proceso(self):
         cmd = [sys.executable, "-c", "import time; print('inicio', flush=True); time.sleep(30)"]
@@ -732,7 +862,7 @@ class OrquestadorLigeroTests(unittest.TestCase):
         self.iniciar_git("release/v0.1")
         pasos = []
 
-        def fake_invocar(root, rol, paso, iid, prompt, cmd_override=None):
+        def fake_invocar(root, rol, paso, iid, prompt, cmd_override=None, **kw):
             pasos.append((rol, paso, iid))
             if paso == "revisar-version" and len([p for p in pasos if p[1] == "revisar-version"]) == 1:
                 self.escribir(
@@ -782,7 +912,7 @@ class OrquestadorLigeroTests(unittest.TestCase):
         self.tarea("T-DEM-0001", "completed")
         self.escribir("docs/review/code_reviews/T-DEM-0001-code-review.md", "**Veredicto:** APROBADO\n")
 
-        def invocar_con_pregunta(root, rol, paso, iid, prompt, cmd_override=None):
+        def invocar_con_pregunta(root, rol, paso, iid, prompt, cmd_override=None, **kw):
             if paso == "revisar-version":
                 self.escribir(
                     "docs/review/versions/v0.1-arquitectura.md",
@@ -815,7 +945,7 @@ class OrquestadorLigeroTests(unittest.TestCase):
             self.assertEqual(motor.estado(self.root), ("PASO", "resolver-version", "v0.1", "release/v0.1"))
         self.assertIn("Sí, mantener compatibilidad", motor.construir_prompt_paso(self.root, "resolver-version", "v0.1"))
 
-        def invocar_tras_respuesta(root, rol, paso, iid, prompt, cmd_override=None):
+        def invocar_tras_respuesta(root, rol, paso, iid, prompt, cmd_override=None, **kw):
             if paso == "resolver-version":
                 self.escribir("app.py", "V = 2\n")
                 return 0, {"modelos": {}, "duracion_s": 1}, "Aplicada decisión"
@@ -835,7 +965,7 @@ class OrquestadorLigeroTests(unittest.TestCase):
         self.escribir("docs/review/code_reviews/T-DEM-0001-code-review.md", "**Veredicto:** APROBADO\n")
         contador = {"rev": 0, "res": 0}
 
-        def invocar_siempre_rechaza(root, rol, paso, iid, prompt, cmd_override=None):
+        def invocar_siempre_rechaza(root, rol, paso, iid, prompt, cmd_override=None, **kw):
             if paso == "revisar-version":
                 contador["rev"] += 1
                 self.escribir(
@@ -1069,7 +1199,7 @@ class OrquestadorLigeroTests(unittest.TestCase):
 
         self.assertEqual(cod_r, 0)
         self.assertEqual([x[0] for x in intentos], ["codex", "agy"])
-        self.assertEqual(intentos[0][1], motor.TIMEOUT_PASO_S)
+        self.assertIsNone(intentos[0][1])
         self.assertEqual(intentos[0][2], motor.INACTIVIDAD_PASO_S)
         self.assertEqual(m_r["modelo"], "gemini-rescate")
         self.assertEqual(sal_r, "Resuelto")
@@ -1114,7 +1244,7 @@ class OrquestadorLigeroTests(unittest.TestCase):
         self.assertEqual(d_real["cuota_espera_s"], 600)
         self.assertFalse(d_real["cuota_supuesta"])
 
-    def test_fallo_tecnico_prueba_reservas_y_bucle_reintenta_periodicamente_sin_bloquear_ficha(self):
+    def test_fallo_tecnico_prueba_reservas_y_bucle_reintenta_sin_esperar_ni_bloquear_ficha(self):
         # 1. Cualquier fallo técnico (p. ej. 503 red) en _invocar_con_reservas prueba la reserva
         self.escribir(
             "orchestration.json",
@@ -1135,7 +1265,7 @@ class OrquestadorLigeroTests(unittest.TestCase):
         def fake_lanzar_503(cmd, root, harness, **kw):
             llamados.append(harness)
             if harness == "codex":
-                return 1, {"duracion_s": 1, "modelos": {}}, "HTTP 503 Service Unavailable"
+                return 1, {"duracion_s": 1, "modelos": {}, "sesion": "s-principal"}, "HTTP 503 Service Unavailable"
             return 0, {"duracion_s": 2, "modelos": {"gemini-reserva": {"entrada": 10, "salida": 5}}}, "Hecho"
 
         with (
@@ -1147,7 +1277,7 @@ class OrquestadorLigeroTests(unittest.TestCase):
         self.assertEqual(llamados, ["codex", "agy"])
         self.assertEqual(m["modelo"], "gemini-reserva")
 
-        # 2. En bucle(): dos caídas técnicas en task-dev y una en revisar-version esperan (1s, 2s y 1s),
+        # 2. En bucle(): dos fallos diferentes en task-dev y uno en revisar-version se recuperan de inmediato,
         # NO bloquean la ficha, NO ensucian {v}-revision.md y NO queman max_pasos=3 (exactamente 3 pasos reales)
         esperas_registradas = []
         ronda = {"dev": 0, "rev_ver": 0}
@@ -1156,11 +1286,11 @@ class OrquestadorLigeroTests(unittest.TestCase):
             esperas_registradas.append((seg, motivo))
             return True
 
-        def fake_invocar_transitorio(root, rol, paso, iid, prompt, cmd_override=None):
+        def fake_invocar_transitorio(root, rol, paso, iid, prompt, cmd_override=None, **kw):
             if paso == "task-dev":
                 ronda["dev"] += 1
                 if ronda["dev"] <= 2:
-                    return 1, {"modelos": {}, "duracion_s": 1, "fallo_arnes": True}, "Error de red temporal 502"
+                    return 1, {"modelos": {}, "duracion_s": 1, "fallo_arnes": True}, f"HTTP {500 + ronda['dev']}"
                 self.tarea("T-DEM-0001", "completed")
                 return 0, {"modelos": {}, "duracion_s": 2}, "Completada al recuperar red"
             if paso == "revisar-tarea":
@@ -1182,14 +1312,8 @@ class OrquestadorLigeroTests(unittest.TestCase):
             rc = motor.bucle(self.root, reintentos=1, max_pasos=3, espera_max=0, reintentos_arnes=3)
 
         self.assertEqual(rc, 0)
-        self.assertEqual(
-            esperas_registradas,
-            [
-                (1, "reintento técnico 1/3"),
-                (2, "reintento técnico 2/3"),
-                (1, "reintento técnico 1/3"),
-            ],
-        )
+        self.assertEqual(esperas_registradas, [])
+        self.assertEqual(ronda, {"dev": 3, "rev_ver": 2})
         self.assertEqual(motor.frontmatter(motor.fichero_de(self.root, "T-DEM-0001"))["status"], "completed")
 
         # 3. [primario 503, reserva 429] no duplica métricas; [429, acceso_denegado] es simétrico -> 75;
@@ -1206,7 +1330,7 @@ class OrquestadorLigeroTests(unittest.TestCase):
             patch.object(motor, "buscar_ejecutable", side_effect=lambda x: x),
             patch.object(motor, "lanzar", side_effect=fake_503_429),
         ):
-            self.assertEqual(motor.agente(self.root, "artemisa", "prueba metricas"), 1)
+            self.assertEqual(motor.agente(self.root, "artemisa", "prueba metricas", reintentos_arnes=0), 1)
         filas_503 = [f for f in motor.leer_metricas(self.root) if f.get("arnes") == "codex"]
         self.assertEqual(len(filas_503), 1)
 

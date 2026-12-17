@@ -21,6 +21,7 @@ try:
 except ImportError:
     winreg = None
 
+from adevv import supervision
 from adevv.registro_metricas import leer_registros, registrar as escribir_registro
 from adevv.yaml_lite import load_yaml
 
@@ -95,7 +96,7 @@ CONFIG = "orchestration.json"
 CUOTA_DEFECTO_S = 300
 CUOTA_REINTENTO_S = 300
 VENTANA_CUOTA_S = 18000
-TIMEOUT_PASO_S = 2700
+TIMEOUT_PASO_S = None
 INACTIVIDAD_PASO_S = 900
 GRACIA_CIERRE_JSON_S = 10.0
 _SUBPROCESS_POPEN = subprocess.Popen
@@ -464,6 +465,16 @@ def resolver_plazo(valor, por_defecto: float | None) -> float | None:
     return num if num > 0 else None
 
 
+def plazos_arnes(perfil, proyecto):
+    """Un valor por perfil tiene prioridad sobre el proyecto y el entorno."""
+
+    def plazo(campo, defecto):
+        valor = perfil.get(campo, proyecto.get(campo, os.environ.get(f"ORQUESTAR_{campo.upper()}")))
+        return resolver_plazo(valor, defecto)
+
+    return plazo("timeout_s", TIMEOUT_PASO_S), plazo("inactividad_s", INACTIVIDAD_PASO_S)
+
+
 class _TrabajoWindows:
     """Job Object de Windows con KILL_ON_JOB_CLOSE para terminar descendientes aunque salga el padre."""
 
@@ -651,26 +662,33 @@ def _estado_cierre_json(harness: str, texto: str) -> tuple[bool, bool]:
             continue
         if not isinstance(d, dict):
             continue
-        if harness == "codex":
-            if d.get("type") == "turn.completed":
-                return True, False
-            if d.get("type") == "turn.failed":
-                return True, True
-        elif harness == "agy":
-            if d.get("event") == "result" and isinstance(d.get("result"), dict):
-                st = str(d["result"].get("status", "SUCCESS")).upper()
-                return True, st not in ("SUCCESS", "OK", "COMPLETED")
-            if d.get("event") not in ("init", "step_update") and (
-                isinstance(d.get("response"), str) or isinstance(d.get("result"), str)
-            ):
-                return True, bool(d.get("is_error"))
-        elif harness == "claude":
-            if d.get("type") == "result":
-                return True, bool(d.get("is_error"))
-            if d.get("type") not in ("system", "assistant", "user", "rate_limit_event") and (
-                isinstance(d.get("result"), str) or isinstance(d.get("response"), str)
-            ):
-                return True, bool(d.get("is_error"))
+        cierre = _cierre_evento(harness, d)
+        if cierre[0]:
+            return cierre
+    return False, False
+
+
+def _cierre_evento(harness: str, d: dict) -> tuple[bool, bool]:
+    if harness == "codex":
+        if d.get("type") == "turn.completed":
+            return True, False
+        if d.get("type") == "turn.failed":
+            return True, True
+    elif harness == "agy":
+        if d.get("event") == "result" and isinstance(d.get("result"), dict):
+            st = str(d["result"].get("status", "SUCCESS")).upper()
+            return True, st not in ("SUCCESS", "OK", "COMPLETED")
+        if d.get("event") not in ("init", "step_update") and (
+            isinstance(d.get("response"), str) or isinstance(d.get("result"), str)
+        ):
+            return True, bool(d.get("is_error"))
+    elif harness == "claude":
+        if d.get("type") == "result":
+            return True, bool(d.get("is_error"))
+        if d.get("type") not in ("system", "assistant", "user", "rate_limit_event") and (
+            isinstance(d.get("result"), str) or isinstance(d.get("response"), str)
+        ):
+            return True, bool(d.get("is_error"))
     return False, False
 
 
@@ -781,10 +799,13 @@ def lanzar(
     timeout: float | None = None,
     env: dict | None = None,
     gracia_cierre: float = GRACIA_CIERRE_JSON_S,
-    inactividad: float | None = None,
+    inactividad: float | None = INACTIVIDAD_PASO_S,
     modelo: str = "",
+    contexto: dict | None = None,
+    pendiente=None,
+    informes=(),
 ) -> tuple[int, dict, str]:
-    """Ejecuta el proceso del arnés en streaming con vigilancia de inactividad, gracia tras JSON y tope total."""
+    """Supervisa el avance del arnés. Solo aplica un tope total si se solicitó expresamente."""
     if isinstance(cmd, str):
         partes = shlex.split(cmd, posix=(os.name != "nt"))
         args = [
@@ -796,7 +817,14 @@ def lanzar(
     timeout_ef = resolver_plazo(timeout, None)
     inact_ef = resolver_plazo(inactividad, None)
     gracia_ef = max(0.05, float(gracia_cierre)) if gracia_cierre is not None else GRACIA_CIERRE_JSON_S
+    contexto = contexto or {}
+    lector = contexto.get("paso") == "gateway"
+    progreso = supervision.Progreso(lambda: None if lector else supervision.huella(root, contexto.get("id"), informes))
     t0 = time.monotonic()
+    revision = t0
+    ultimo_avance = t0
+    diagnostico = ""
+    intervencion = ""
 
     with _proceso_agrupado(
         args,
@@ -830,6 +858,7 @@ def lanzar(
         def _leer_stream(stream, destino: list[bytes], es_stdout: bool) -> None:
             if stream is None:
                 return
+            parcial = bytearray()
             try:
                 fd = stream.fileno() if hasattr(stream, "fileno") else None
                 if not isinstance(fd, int):
@@ -847,11 +876,26 @@ def lanzar(
                         break
                     ultimo_latido[0] = time.monotonic()
                     destino.append(bloque)
-                    if es_stdout and cierre_json[0] is None and b"\n" in bloque:
-                        parcial = b"".join(destino).decode("utf-8", errors="replace")
-                        hay_fin, es_err = _estado_cierre_json(harness, parcial)
-                        if hay_fin:
-                            cierre_json[0] = (ultimo_latido[0], es_err)
+                    if es_stdout and cierre_json[0] is None:
+                        parcial.extend(bloque)
+                        if b"\n" not in bloque:
+                            continue
+                        *lineas, parcial = parcial.split(b"\n")
+                        for cruda in lineas:
+                            linea = cruda.decode("utf-8", errors="replace").strip()
+                            if not linea.startswith("{"):
+                                continue
+                            try:
+                                evento = json.loads(linea)
+                            except json.JSONDecodeError:
+                                continue
+                            if not isinstance(evento, dict):
+                                continue
+                            progreso.observar(evento)
+                            hay_fin, es_err = _cierre_evento(harness, evento)
+                            if hay_fin:
+                                cierre_json[0] = (ultimo_latido[0], es_err)
+                                break
             except (OSError, ValueError):
                 pass
 
@@ -880,15 +924,53 @@ def lanzar(
                 cierre_forzado = cierre_json[0] is not None
                 _terminar_arbol_proceso(proc)
                 break
-            if inact_ef is not None and cierre_json[0] is None and (ahora_m - ultimo_latido[0]) >= inact_ef:
-                por_inactividad = True
-                por_timeout = True
-                _terminar_arbol_proceso(proc)
-                break
-            if timeout_ef is not None and (ahora_m - t0) >= timeout_ef:
-                por_timeout = True
-                _terminar_arbol_proceso(proc)
-                break
+            silencio = inact_ef is not None and ahora_m - max(ultimo_avance, ultimo_latido[0]) >= inact_ef
+            limite = timeout_ef is not None and ahora_m - t0 >= timeout_ef
+            if (
+                not terminado
+                and cierre_json[0] is None
+                and (limite or silencio or ahora_m - revision >= supervision.INTERVALO_S)
+            ):
+                señales = progreso.evaluar()
+                actividad = ultimo_latido[0] > revision
+                intervencion = (pendiente() if pendiente else "") or progreso.intervencion
+                if intervencion:
+                    diagnostico = "intervencion"
+                elif limite:
+                    diagnostico = "timeout"
+                elif señales["progreso"]:
+                    ultimo_avance = ahora_m
+                    diagnostico = "progreso"
+                elif silencio:
+                    diagnostico = "inactividad"
+                elif actividad:
+                    diagnostico = "sin_progreso"
+                else:
+                    diagnostico = "sin_actividad"
+                cortar = diagnostico not in ("progreso", "sin_actividad")
+                if cierre_json[0] is not None or proc.poll() is not None:
+                    continue
+                escribir_registro(
+                    root,
+                    {
+                        **contexto,
+                        **señales,
+                        "tipo": "supervision",
+                        "fecha": ahora(),
+                        "arnes": harness,
+                        "modelo": modelo,
+                        "transcurrido_s": round(ahora_m - t0),
+                        "actividad": actividad,
+                        "diagnostico": diagnostico,
+                        "decision": "interrumpir" if cortar else "continuar",
+                    },
+                )
+                revision = ahora_m
+                if cortar:
+                    por_inactividad = diagnostico == "inactividad"
+                    por_timeout = True
+                    _terminar_arbol_proceso(proc)
+                    break
             time.sleep(0.02)
 
         espera_hilos = 0.3 if (cierre_forzado or por_timeout or instante_salida is not None) else 1.5
@@ -917,12 +999,14 @@ def lanzar(
             metricas_t.update(
                 {
                     "duracion_s": dur,
-                    "timeout": True,
+                    "timeout": not bool(intervencion),
                     "error": True,
                     **({"inactividad": True} if por_inactividad else {}),
+                    **({"sin_progreso": True} if diagnostico == "sin_progreso" else {}),
+                    **({"intervencion": intervencion} if intervencion else {}),
                 }
             )
-            return 124, metricas_t, limpia_t or combinada
+            return (1 if intervencion else 124), metricas_t, limpia_t or combinada
 
         if cierre_forzado and hay_fin_final:
             codigo = (proc.returncode or 1) if es_err_final else 0

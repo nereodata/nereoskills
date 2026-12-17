@@ -612,8 +612,9 @@ def comando_conversacion(harness: str, prompt: str, root: Path, sesion: str | No
             "off",
             "--settings",
             settings_claude_solo_lectura(root),
+            "--verbose",
             "--output-format",
-            "json",
+            "stream-json",
         ]
     if harness == "codex":
         prefijo = ["codex", "exec", "resume", sesion] if sesion else ["codex", "exec"]
@@ -657,7 +658,7 @@ def comando_conversacion(harness: str, prompt: str, root: Path, sesion: str | No
             "--settings",
             settings_agy_solo_lectura(root),
             "--output-format",
-            "json",
+            "stream-json",
             "-p",
             prompt,
         ]

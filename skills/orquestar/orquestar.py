@@ -26,7 +26,7 @@ if str(_REPO_ROOT) not in sys.path and (_REPO_ROOT / "adevv").is_dir():
     sys.path.insert(0, str(_REPO_ROOT))
 
 from adevv import backlog as altas_backlog  # noqa: E402
-from adevv import contexto_ejecucion, entrega, registro_metricas, yaml_lite  # noqa: E402
+from adevv import contexto_ejecucion, entrega, registro_metricas, supervision, yaml_lite  # noqa: E402
 from adevv.revisiones import (  # noqa: E402
     EVIDENCIAS,
     carpetas_maestras,
@@ -86,7 +86,6 @@ TIMEOUT_PASO_S = perfiles.TIMEOUT_PASO_S
 INACTIVIDAD_PASO_S = perfiles.INACTIVIDAD_PASO_S
 GRACIA_CIERRE_JSON_S = perfiles.GRACIA_CIERRE_JSON_S
 CUOTA_REINTENTO_S = perfiles.CUOTA_REINTENTO_S
-ESPERAS_REINTENTO_ARNES_S = (60, 300, 900)
 INTENTOS_SUITE_POR_DIFICULTAD = 3
 
 SKILL = Path(__file__).resolve().with_name("SKILL.md")
@@ -855,18 +854,39 @@ def _verificar(root: Path, comando: str, iid: str = "", *, capturar: bool = Fals
 # ------------------------------------------------------------------ invocación de roles y pasos directos
 
 
-def _invocar_con_reservas(root: Path, rol: str, paso: str, iid: str, prompt_final: str) -> tuple[int, dict, str]:
+def _pregunta_pendiente(root, iid):
+    pregunta = intervencion.pendiente_para(root, iid) if iid else None
+    if pregunta:
+        return f"{pregunta['id']}: {pregunta['pregunta']}"
+    if iid and iid.startswith(("T-", "B-")):
+        ficha = fichero_de(root, iid)
+        if ficha:
+            entrega.comprobar_ruta(root, ficha)
+            fm = frontmatter(ficha)
+            if fm.get("status") == "blocked" and fm.get("pendiente_de") == "humano":
+                return f"{iid} requiere intervención humana. {ficha.read_text(encoding='utf-8').strip()[-300:]}"
+    return ""
+
+
+def _invocar_con_reservas(
+    root: Path, rol: str, paso: str, iid: str, prompt_final: str, reanudar=None, *, informes=()
+) -> tuple[int, dict, str]:
     """Ejecuta un rol probando reservas ante cuota agotada, acceso denegado, timeout/inactividad o arnés ausente."""
-    dif = perfiles.dificultad_de(root, iid, fichero_de)
-    _, cfg_base = perfiles.rol_de(root, paso, dificultad=dif, iid=iid, fichero_fn=fichero_de, rol_explicito=rol)
-    solicitado = perfiles.perfil_visible(cfg_base)
+    if reanudar:
+        # Mantener el candidato que trabajaba incluso si la ficha cambió durante el intento.
+        cfg_base = reanudar["candidato"]
+        solicitado = reanudar["solicitado"]
+    else:
+        dif = perfiles.dificultad_de(root, iid, fichero_de)
+        _, cfg_base = perfiles.rol_de(root, paso, dificultad=dif, iid=iid, fichero_fn=fichero_de, rol_explicito=rol)
+        solicitado = perfiles.perfil_visible(cfg_base)
     contexto_perfil = {"perfil_solicitado": solicitado} if iid else {}
 
     def sin_arranque(codigo: int, motivo: str) -> tuple[int, dict, str]:
-        return codigo, {**contexto_perfil, "modelos": {}, "motivo": motivo}, motivo
+        return codigo, {**contexto_perfil, "modelos": {}, "motivo": motivo, "sin_arranque": True}, motivo
 
     cfg_root = config(root)
-    candidatos = [cfg_base] if cfg_base.get("estricto") else [cfg_base] + lista_reservas(cfg_base)
+    candidatos = [cfg_base] if reanudar or cfg_base.get("estricto") else [cfg_base] + lista_reservas(cfg_base)
     disponibles = configuraciones_con_cuota(root, candidatos)
     if not disponibles:
         motivo = (
@@ -911,7 +931,7 @@ def _invocar_con_reservas(root: Path, rol: str, paso: str, iid: str, prompt_fina
         if any(str(cand.get(campo) or "").lstrip().startswith("-") for campo in ("model", "effort")):
             ultimo_ausente = sin_arranque(1, "Modelo o esfuerzo inválido en el perfil.")
             continue
-        plantilla = base_comando_agente(harness, "{prompt}")
+        plantilla = base_comando_agente(harness, "{prompt}", sesion=reanudar.get("sesion") if reanudar else None)
         if not plantilla:
             ultimo_ausente = sin_arranque(
                 1, f"Sin aislamiento compatible para {harness}. No se ejecutó el modelo ni su esfuerzo."
@@ -941,46 +961,63 @@ def _invocar_con_reservas(root: Path, rol: str, paso: str, iid: str, prompt_fina
         if harness == "codex" and os.name == "nt":
             env.pop("CODEX_WINDOWS_REGISTERED_CORE", None)
 
-        raw_timeout = (
-            cand.get("timeout_s")
-            if "timeout_s" in cand
-            else (cfg_root.get("timeout_s") if "timeout_s" in cfg_root else os.environ.get("ORQUESTAR_TIMEOUT_S"))
-        )
-        raw_inact = (
-            cand.get("inactividad_s")
-            if "inactividad_s" in cand
-            else (
-                cfg_root.get("inactividad_s")
-                if "inactividad_s" in cfg_root
-                else os.environ.get("ORQUESTAR_INACTIVIDAD_S")
-            )
-        )
-        timeout = resolver_plazo(raw_timeout, TIMEOUT_PASO_S)
-        inactividad = resolver_plazo(raw_inact, INACTIVIDAD_PASO_S)
+        timeout, inactividad = perfiles.plazos_arnes(cand, cfg_root)
 
-        codigo, m, salida = lanzar(
-            cmd, root, harness, entrada=entrada, timeout=timeout, env=env, inactividad=inactividad, modelo=modelo
-        )
+        try:
+            codigo, m, salida = lanzar(
+                cmd,
+                root,
+                harness,
+                entrada=entrada,
+                timeout=timeout,
+                env=env,
+                inactividad=inactividad,
+                modelo=modelo,
+                contexto={"rol": rol, "paso": paso, "id": iid, "esfuerzo": cand.get("effort")},
+                pendiente=lambda: _pregunta_pendiente(root, iid),
+                informes=informes,
+            )
+        except OSError as exc:
+            codigo, m, salida = 1, {"sin_arranque": True}, f"Fallo de arranque: {exc}"
         m.update(contexto_perfil, arnes=harness, modelo=modelo, esfuerzo=cand.get("effort"))
 
+        pregunta = _pregunta_pendiente(root, iid)
+        motivo = m.get("intervencion") or pregunta
+        if (
+            not motivo
+            and not acceso_suscripcion_denegado(harness, salida)
+            and (codigo or rol != "hades" or paso not in perfiles.REVISION)
+        ):
+            motivo = supervision.motivo_humano(codigo, salida)
+        if motivo:
+            _volcar_intermedios()
+            return codigo if pregunta else codigo or 1, {**m, "intervencion": motivo}, salida
         if codigo == 0:
             _volcar_intermedios()
             recuperar_cuota(root, harness, modelo)
             return 0, m, salida
 
-        if idx + 1 < len(disponibles) and (root / ".git").exists() and entrega.cambios(root):
-            _volcar_intermedios()
-            return codigo, m, salida + "\nEl intento dejó cambios. Se detienen las reservas."
+        hay_reserva = idx + 1 < len(disponibles) and not (root / PARADA).exists()
+        if hay_reserva and (root / ".git").exists() and entrega.cambios(root):
+            hay_reserva = False
 
         if acceso_suscripcion_denegado(harness, salida):
-            m_den = {**m, "acceso_denegado": True, "fallo_arnes": True}
+            m_den = {
+                **m,
+                "acceso_denegado": True,
+                "fallo_arnes": True,
+                "diagnostico": "acceso_denegado",
+                "decision": "reserva" if hay_reserva else "parar",
+            }
             ultimo_denegado = (codigo, m_den, salida)
             intentos_no_cuota.append((codigo, m_den))
+            if not hay_reserva:
+                break
             continue
 
         if codigo != 124 and espera_cuota(salida) is not None:
             datos_cuota = fallo_cuota(root, harness, modelo, salida)
-            m.update(datos_cuota)
+            m.update(datos_cuota, diagnostico="cuota", decision="reserva" if hay_reserva else "esperar_cuota")
             registrar(
                 root,
                 {
@@ -994,20 +1031,28 @@ def _invocar_con_reservas(root: Path, rol: str, paso: str, iid: str, prompt_fina
                 },
             )
             ultimo_cuota = (75, m, salida)
+            if not hay_reserva:
+                break
             continue
 
         m["fallo_arnes"] = True
+        candidato_fallido = {k: cand[k] for k in ("harness", "model", "effort", "estricto") if k in cand}
+        candidato_fallido.update(timeout_s=timeout or 0, inactividad_s=inactividad or 0)
         ultimo_operacional = (codigo, m, salida)
         intentos_no_cuota.append((codigo, m))
-        if idx + 1 < len(disponibles):
-            motivo_t = "inactividad" if m.get("inactividad") else ("timeout" if codigo == 124 else f"código {codigo}")
-            print(
-                f"[orquestar] AVISO: {harness}/{modelo} falló ({motivo_t}) en {paso} {iid}; conmutando a reserva...",
-                flush=True,
-            )
+        if not hay_reserva:
+            break
+        m.update(diagnostico="fallo_tecnico", decision="reserva")
+        motivo_t = "inactividad" if m.get("inactividad") else ("timeout" if codigo == 124 else f"código {codigo}")
+        print(
+            f"[orquestar] AVISO: {harness}/{modelo} falló ({motivo_t}) en {paso} {iid}; conmutando a reserva...",
+            flush=True,
+        )
 
     if ultimo_operacional is not None:
         _volcar_intermedios(excluir_m=ultimo_operacional[1])
+        fallido = ultimo_operacional[1]
+        fallido["_reanudacion"] = {"candidato": candidato_fallido, "solicitado": solicitado}
         return ultimo_operacional
     if ultimo_cuota is not None:
         _volcar_intermedios()
@@ -1026,7 +1071,82 @@ def _restaurar_informe(ruta: Path, anterior: bytes | None) -> None:
         ruta.write_bytes(anterior)
 
 
-def agente(root: Path, rol: str, prompt: str) -> int:
+def _invocar_supervisado(root, rol, paso, iid, mandato, reintentos, *, ref=None, informes=()):
+    """Recuperar dentro del mismo paso, antes de validar o confirmar la entrega parcial."""
+    recuperacion = supervision.Recuperacion(supervision.limite(config(root), reintentos))
+    reanudar = None
+    rutas_informe = tuple(ruta for ruta, _ in informes)
+    opciones = {"informes": rutas_informe} if rutas_informe else {}
+    while True:
+        args = (root, rol, paso, iid, mandato)
+        codigo, m, salida = (
+            _invocar_con_reservas(*args, reanudar, **opciones) if reanudar else _invocar_con_reservas(*args, **opciones)
+        )
+        contexto = m.pop("_reanudacion", None)
+        if m.get("sin_cuota"):
+            return codigo, m, salida
+        pregunta = _pregunta_pendiente(root, iid)
+        motivo = m.get("intervencion") or pregunta
+        if pregunta and paso in ("task-dev", "bug-fix") and (codigo == 0 or m.get("intervencion")):
+            m.update(intervencion=pregunta, diagnostico="intervencion", decision="parar", codigo_arnes=codigo)
+            return 0, m, salida
+        if not motivo and codigo:
+            motivo = supervision.motivo_humano(codigo, salida)
+        if motivo or m.get("sin_arranque"):
+            m["intervencion"] = motivo or salida
+            codigo = codigo or 1
+        if not codigo:
+            if recuperacion.fallos:
+                m.update(diagnostico="recuperado", decision="continuar")
+            return codigo, m, salida
+
+        diagnostico, decision = recuperacion.decidir(codigo, m, salida, supervision.huella(root, iid, rutas_informe))
+        if (root / PARADA).exists():
+            diagnostico, decision = "parada_solicitada", "parar"
+        m.update(diagnostico=diagnostico, decision=decision)
+        if decision == "parar":
+            if m.get("intervencion"):
+                detalle = m["intervencion"]
+            elif m.get("sin_progreso"):
+                detalle = "El arnés sigue emitiendo salida sin avances observables."
+            elif m.get("inactividad"):
+                detalle = "El arnés dejó de emitir actividad y no hay avances observables."
+            else:
+                detalle = salida.strip()[-500:] or f"Código {codigo}"
+            mensaje = f"{rol} {paso} {iid} detenido ({diagnostico.replace('_', ' ')}). {detalle}"
+            print(f"[orquestar] {mensaje}", flush=True)
+            if diagnostico != "parada_solicitada":
+                avisar(root, "error", mensaje)
+            return codigo, m, salida
+
+        if ref:
+            entrega.verificar_referencia(root, ref)
+        for ruta, anterior in informes:
+            entrega.comprobar_ruta(root, ruta)
+            _restaurar_informe(ruta, anterior)
+        registrar(
+            root,
+            {
+                **m,
+                "tipo": "agente" if rol == "hades" or paso == "manual" else "paso",
+                "fecha": ahora(),
+                "rol": rol,
+                "paso": paso,
+                "id": iid,
+                "codigo": codigo,
+            },
+        )
+        sesion = supervision.sesion_valida(m.get("sesion")) or (reanudar or {}).get("sesion")
+        if sesion and supervision.sesion_perdida(salida):
+            sesion = None
+        reanudar = {**contexto, "sesion": sesion} if contexto else None
+        print(
+            f"[orquestar] {rol} {paso} {iid}: {diagnostico}, reintento inmediato {len(recuperacion.fallos)}/{recuperacion.tope}.",
+            flush=True,
+        )
+
+
+def agente(root: Path, rol: str, prompt: str, reintentos_arnes=None) -> int:
     """Invoca un rol (p. ej. hades) directamente desde CLI y registra sus métricas."""
     root = Path(root)
     excluir(root)
@@ -1037,7 +1157,9 @@ def agente(root: Path, rol: str, prompt: str) -> int:
     if inf:
         entrega.comprobar_ruta(root, inf)
     anterior = inf.read_bytes() if inf and inf.is_file() else None
-    codigo, m, salida = _invocar_con_reservas(root, rol, paso, iid, mandato)
+    codigo, m, salida = _invocar_supervisado(
+        root, rol, paso, iid, mandato, reintentos_arnes, informes=[(inf, anterior)] if inf else []
+    )
     if inf:
         entrega.comprobar_ruta(root, inf)
     veredicto = None
@@ -1188,7 +1310,9 @@ def _dictamen_explicito(texto: str) -> bool:
     return re.fullmatch(r"\*\*Veredicto:\*\*[ \t]+(?:APROBADO|RECHAZADO)", cabecera, re.I) is not None
 
 
-def _ejecutar_revision_directa(root: Path, paso: str, arg: str | None, rama: str) -> tuple[str, dict]:
+def _ejecutar_revision_directa(
+    root: Path, paso: str, arg: str | None, rama: str, reintentos_arnes=None
+) -> tuple[str, dict]:
     """Invoca directamente a Hades desde Python sin agente secretario intermedio."""
     renovar_huella = (
         paso == "revisar-version" and arg is not None and _version_con_recuperacion_suite(backlog(root), arg)
@@ -1230,7 +1354,14 @@ def _ejecutar_revision_directa(root: Path, paso: str, arg: str | None, rama: str
             f"{prompt.rstrip()} Escribe el informe en `{destino_nuevo.relative_to(root).as_posix()}` "
             "empezando con `**Veredicto:** APROBADO` o `**Veredicto:** RECHAZADO`.",
         )
-        codigo, m, salida = _invocar_con_reservas(root, "hades", paso, arg or "", mandato)
+        informes = [(destino, bytes_antes)]
+        if destino_nuevo != destino:
+            informes.append((destino_nuevo, None))
+        codigo, m, salida = _invocar_supervisado(
+            root, "hades", paso, arg or "", mandato, reintentos_arnes, ref=referencia, informes=informes
+        )
+        if referencia:
+            entrega.verificar_referencia(root, referencia)
         entrega.comprobar_ruta(root, destino)
         entrega.comprobar_ruta(root, destino_nuevo)
         archivo_cambio = destino_nuevo.is_file() and destino_nuevo.read_bytes() != bytes_antes
@@ -1316,7 +1447,7 @@ def _ejecutar_revision_directa(root: Path, paso: str, arg: str | None, rama: str
     return "SIN_PROGRESO", m
 
 
-def _ejecutar_paso(root, rol, paso, arg, rama, prompt, docs):
+def _ejecutar_paso(root, rol, paso, arg, rama, prompt, docs, reintentos_arnes=None):
     """El agente edita. El padre valida la entrega y se ocupa de Git."""
     semilla = root / docs / "requirements.md" if paso == "ciclo-requisitos" else None
     ref = entrega.iniciar(root, rama, semilla=semilla) if (root / ".git").exists() else None
@@ -1326,7 +1457,7 @@ def _ejecutar_paso(root, rol, paso, arg, rama, prompt, docs):
         entrega.comprobar_ruta(root, ficha)
     elif paso in ("task-dev", "bug-fix"):
         raise entrega.EntregaError(f"No se encontró la ficha {arg}")
-    codigo, m, salida = _invocar_con_reservas(root, rol, paso, arg or "", prompt)
+    codigo, m, salida = _invocar_supervisado(root, rol, paso, arg or "", prompt, reintentos_arnes, ref=ref)
     if not ref:
         return codigo, m, salida
     entrega.verificar_referencia(root, ref)
@@ -1339,6 +1470,12 @@ def _ejecutar_paso(root, rol, paso, arg, rama, prompt, docs):
                 raise entrega.EntregaError(f"El manifiesto no coincide con {arg}")
             ref = entrega.abrir_rama(root, ref, arg)
         if not entrega.cambios(root) and not (ficha and frontmatter(ficha).get("status") == "completed"):
+            return codigo, m, salida
+        if codigo and m.get("decision") == "parar":
+            if ficha:
+                entrega.comprobar_ruta(root, ficha)
+                if frontmatter(ficha).get("status") == "completed":
+                    intervencion._actualizar_estado_ficha(ficha, "in_progress")
             return codigo, m, salida
         if codigo or m.get("sin_cuota"):
             raise entrega.EntregaError(f"El arnés falló con cambios pendientes (código {codigo}). {salida[-300:]}")
@@ -1780,27 +1917,6 @@ def _esperar_cuota_si_procede(root: Path, espera_max: int) -> bool:
     return _dormir_con_espera(root, segundos, "cuota")
 
 
-def _config_reintentos_arnes(root: Path, cli_reintentos: int | None) -> tuple[int, tuple[int, ...]]:
-    cfg = config(root)
-    bruto = cli_reintentos if cli_reintentos is not None else cfg.get("reintentos_arnes", 3)
-    try:
-        tope = max(0, int(bruto))
-    except (TypeError, ValueError):
-        tope = 3
-    lista_cfg = cfg.get("esperas_reintento_s")
-    esperas: list[int] = []
-    if isinstance(lista_cfg, list):
-        for x in lista_cfg:
-            if not isinstance(x, bool):
-                try:
-                    val = float(x)
-                    if val >= 0 and val < float("inf"):
-                        esperas.append(int(val))
-                except (TypeError, ValueError):
-                    pass
-    return tope, (tuple(esperas) if esperas else ESPERAS_REINTENTO_ARNES_S)
-
-
 def _comando_suite_version(root: Path, test_cli: str | None) -> str:
     if test_cli:
         return test_cli
@@ -1931,31 +2047,9 @@ def bucle(
     (root / PARADA).unlink(missing_ok=True)
 
     fallos_par: dict[tuple, int] = {}
-    fallos_arnes: dict[tuple, int] = {}
     rondas_version: dict[str, int] = {}
     pasos_hechos = int((estado_recibido or {}).get("pasos", 0))
     suite_cmd = _comando_suite_version(root, test_cli=test_cmd)
-
-    def _gestionar_fallo_tecnico(clave: tuple, etiqueta_paso: str, cod_err: int, cola: str) -> bool:
-        nonlocal pasos_hechos
-        tope_arn, esperas_arn = _config_reintentos_arnes(root, reintentos_arnes)
-        n_arn = fallos_arnes.get(clave, 0) + 1
-        fallos_arnes[clave] = n_arn
-        if n_arn <= tope_arn:
-            pasos_hechos = max(0, pasos_hechos - 1)
-            seg = esperas_arn[min(n_arn - 1, len(esperas_arn) - 1)]
-            print(
-                f"[orquestar] fallo técnico en {etiqueta_paso} (código {cod_err}); "
-                f"reintento periódico {n_arn}/{tope_arn} en {seg}s...",
-                flush=True,
-            )
-            _dormir_con_espera(root, seg, f"reintento técnico {n_arn}/{tope_arn}")
-            return True
-        detalle = f" Detalle: {cola}" if cola else ""
-        msg = f"{etiqueta_paso} detenido tras {tope_arn} reintentos técnicos del arnés (código {cod_err}).{detalle}"
-        print(f"[orquestar] PARAR: {msg}", flush=True)
-        avisar(root, "error", msg)
-        return False
 
     pila_log = contextlib.ExitStack()
     pila_log.enter_context(_salida_con_log(root))
@@ -2017,7 +2111,7 @@ def bucle(
 
             # Pasos de revisión: Hades directo sin agente secretario
             if paso in perfiles.REVISION:
-                res_rev, m_rev = _ejecutar_revision_directa(root, paso, arg, rama)
+                res_rev, m_rev = _ejecutar_revision_directa(root, paso, arg, rama, reintentos_arnes)
                 if res_rev == "CUOTA":
                     pasos_hechos = max(0, pasos_hechos - 1)
                     if _esperar_cuota_si_procede(root, espera_max) or (root / PARADA).exists():
@@ -2026,30 +2120,26 @@ def bucle(
                     return 1
                 if res_rev == "OK":
                     fallos_par.pop((paso, arg), None)
-                    fallos_arnes.pop((paso, arg), None)
                     if paso == "revisar-version" and arg:
                         rondas_version.pop(arg, None)
                     continue
-                if res_rev == "RECHAZADO":
-                    fallos_arnes.pop((paso, arg), None)
-                elif m_rev.get("codigo", 0) != 0:
-                    if _gestionar_fallo_tecnico(
-                        (paso, arg), etiqueta, int(m_rev.get("codigo", 1)), str(m_rev.get("cola_salida") or "")
-                    ):
+                if m_rev.get("codigo"):
+                    if m_rev.get("diagnostico") == "parada_solicitada":
                         continue
                     return 1
                 if res_rev == "RECHAZADO" and paso == "revisar-tarea" and arg:
                     ficha = fichero_de(root, arg)
                     rev_path = root / f"docs/review/code_reviews/{arg}-code-review.md"
                     rev_txt = rev_path.read_text(encoding="utf-8", errors="replace") if rev_path.is_file() else ""
-                    if pide_humano(rev_txt):
+                    motivo_humano = supervision.motivo_humano(0, rev_txt)
+                    if motivo_humano:
                         intervencion._actualizar_estado_ficha(
                             ficha,
                             "blocked",
                             "humano",
                             f"Hades solicitó intervención humana en {rev_path.relative_to(root).as_posix()}.",
                         )
-                        avisar(root, "bloqueo", f"{arg} bloqueada: Hades solicitó intervención humana.")
+                        avisar(root, "bloqueo", f"{arg} bloqueada por Hades. {motivo_humano}")
                         fallos_par.pop(("rechazo", arg), None)
                     else:
                         n = fallos_par.get(("rechazo", arg), 0) + 1
@@ -2090,6 +2180,20 @@ def bucle(
                             env=_git_env(),
                             check=False,
                         )
+                    if motivo_humano:
+                        registrar(
+                            root,
+                            {
+                                "tipo": "supervision",
+                                "fecha": ahora(),
+                                "rol": "hades",
+                                "paso": paso,
+                                "id": arg,
+                                "diagnostico": "intervencion",
+                                "decision": "parar",
+                            },
+                        )
+                        return 1
                     continue
                 if res_rev == "RECHAZADO" and paso == "revisar-version" and arg:
                     msg = _confirmar_rechazo_version(root, arg, rama)
@@ -2130,7 +2234,7 @@ def bucle(
                 prompt = construir_prompt_paso(root, paso, arg)
                 rol_paso = "artemisa" if paso in perfiles.DESARROLLO else "atenea"
                 dif = perfiles.dificultad_de(root, arg, fichero_de)
-                codigo, m, salida = _ejecutar_paso(root, rol_paso, paso, arg, rama, prompt, docs)
+                codigo, m, salida = _ejecutar_paso(root, rol_paso, paso, arg, rama, prompt, docs, reintentos_arnes)
                 if salida:
                     print(salida, flush=True)
                 if m.get("sin_cuota"):
@@ -2161,18 +2265,15 @@ def bucle(
                         "progreso": progreso,
                     },
                 )
-                if paso == "resolver-version" and arg and intervencion.pendiente_para(root, arg):
-                    fallos_par.pop((paso, arg), None)
-                    fallos_arnes.pop((paso, arg), None)
-                    continue
+                if codigo or m.get("intervencion"):
+                    if m.get("diagnostico") == "parada_solicitada":
+                        continue
+                    if not codigo:
+                        avisar(root, "bloqueo", m["intervencion"])
+                    return 1
                 if progreso:
                     fallos_par.pop((paso, arg), None)
-                    fallos_arnes.pop((paso, arg), None)
                     continue
-                if codigo != 0:
-                    if _gestionar_fallo_tecnico((paso, arg), etiqueta, codigo, (salida or "").strip()[-500:]):
-                        continue
-                    return 1
 
             # Gestión uniforme de falta de progreso con tope corto
             n_sin = fallos_par.get((paso, arg), 0) + 1
@@ -2253,7 +2354,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-pasos", type=int, help="máximo de pasos a ejecutar")
     ap.add_argument("--reintentos", type=int, default=2, help="intentos máximos sin progreso por ítem")
     ap.add_argument(
-        "--reintentos-arnes", type=int, default=None, help="reintentos periódicos ante fallo técnico del arnés"
+        "--reintentos-arnes", type=int, default=None, help="máximo de reintentos inmediatos por fallo técnico del arnés"
     )
     ap.add_argument("--espera-max", type=int, default=18000, help="segundos máximos de espera de cuota")
 
@@ -2325,7 +2426,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if a.agente:
         texto = a.prompt or (a.prompt_file.read_text(encoding="utf-8") if a.prompt_file else sys.stdin.read())
-        return agente(root, a.agente, texto)
+        return agente(root, a.agente, texto, a.reintentos_arnes)
     if a.fondo:
         return en_fondo(root, raw_args)
 

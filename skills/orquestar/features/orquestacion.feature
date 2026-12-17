@@ -143,24 +143,37 @@ Característica: Continuidad con arneses ausentes
       | 111 | token-entorno-ficticio | 222 | 111 |
       | AUSENTE | token-entorno-ficticio | 222 | 222 |
 
-  @B-ADV-0011
+  @B-ADV-0060
+  Escenario: Conservar un turno largo con progreso
+    Dado un agente que desarrolla y verifica cambios durante más de 45 minutos
+    Cuando el supervisor comprueba su actividad cada 15 minutos
+    Entonces registra cada diagnóstico y permite continuar mientras haya avances
+    Y la duración total solo está limitada si se configura expresamente
+
+  @B-ADV-0060
+  Escenario: Distinguir actividad de progreso
+    Dado un agente que repite la misma operación y emite latidos sin avanzar
+    Cuando el supervisor confirma que no hay cambios ni operaciones nuevas
+    Entonces interrumpe el intento y registra el motivo
+    Y recupera la sesión disponible con el mismo mandato, cambios y permisos
+
+  @B-ADV-0011 @B-ADV-0060
   Escenario: Recuperar un fallo transitorio del paso
-    Dado un paso cuyo arnés falla dos veces por red y después responde correctamente
+    Dado un paso cuyo arnés sufre dos fallos de red distintos y después responde correctamente
     Y el límite de reintentos del arnés es 3
     Cuando ejecuto el paso
-    Entonces espero 60 y 300 segundos antes de repetir el mismo perfil
+    Entonces repito el mismo perfil de inmediato
     Y completo el paso sin usar reservas ni consumir otros pasos del bucle
     Y aunque el contador de falta de progreso esté a un intento de su límite, los reintentos no lo incrementan
     Y cada intento deja su consumo en métricas sin señalar cuota
 
   @B-ADV-0011
-  Escenario: Agotar perfiles ante un fallo persistente
-    Dado un principal y una reserva que fallan siempre con error de autenticación
+  Escenario: Detenerse ante una intervención humana
+    Dado un principal que requiere iniciar sesión y una reserva
     Y el límite de reintentos del arnés es 1
     Cuando ejecuto el paso
-    Entonces cada perfil recibe un intento inicial y un reintento tras 60 segundos
-    Y solo después se detiene el bucle
-    Y el aviso incluye la cola de salida del último arnés ejecutado
+    Entonces se detiene el bucle sin repetir el intento ni usar la reserva
+    Y el aviso incluye el motivo de autenticación
 
   @B-ADV-0011
   Escenario: La reserva recupera un fallo persistente del principal
@@ -171,9 +184,9 @@ Característica: Continuidad con arneses ausentes
     Y el bucle continúa sin esperar ni señalar cuota
 
   @B-ADV-0011
-  Escenario: Detener durante la espera de recuperación
+  Escenario: Detener antes de la recuperación
     Dado un arnés que falla por red
-    Cuando solicito parar durante la espera de reintento
+    Cuando solicito parar antes del reintento
     Entonces termina el bucle sin ejecutar nuevos intentos ni reservas
 
   @B-ADV-0011
@@ -190,14 +203,11 @@ Característica: Continuidad con arneses ausentes
     Y no atribuye cuota al error de red
 
   @B-ADV-0011
-  Escenario: Aplicar el límite por defecto y saturar la espera
-    Dado que no configuro el límite de reintentos del arnés
-    Y el principal falla persistentemente
+  Escenario: Detener un fallo repetido sin progreso
+    Dado un perfil estricto que devuelve el mismo fallo técnico sin avanzar
     Cuando ejecuto el paso
-    Entonces hace 4 intentos separados por esperas de 60, 300 y 900 segundos
-    Y si configuro 4 reintentos la cuarta espera también es de 900 segundos
-    Y un límite negativo o no entero se rechaza antes de arrancar el bucle
-    Y si la salida es un prefijo de 3000 letras A seguido de 1997 letras B y FIN, el fragmento del aviso contiene exactamente las 1997 letras B y FIN del último arnés ejecutado
+    Entonces reintenta una vez de inmediato y se detiene al repetirse el fallo
+    Y registra y notifica el motivo de la parada
 
   @B-ADV-0020
   Escenario: Comprobar una sospecha al relanzar y borrar la marca al responder
