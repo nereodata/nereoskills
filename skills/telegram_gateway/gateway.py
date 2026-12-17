@@ -40,6 +40,7 @@ lector_proyecto = importlib.util.module_from_spec(_lector_spec)
 _lector_spec.loader.exec_module(lector_proyecto)
 
 metricas = motor.metricas
+supervision = motor.supervision
 firmar = motor.firmar
 comando_conversacion = lector_proyecto.comando_conversacion
 
@@ -201,7 +202,9 @@ class GatewayNoDisponible(RuntimeError):
 def invocar(root, prompt, cfg, sesion=None):
     """Invoca al modelo configurado en modo estricto de solo lectura de ficheros."""
     harness = cfg.get("harness", "claude")
-    base = comando_conversacion(harness, prompt, root, sesion=sesion)
+    if any(str(cfg.get(k) or "").lstrip().startswith("-") for k in ("model", "effort")):
+        raise ModeloIndisponible("modelo o esfuerzo inválido")
+    base = comando_conversacion(harness, prompt, root, sesion=supervision.sesion_valida(sesion))
     if not base:
         raise ModeloIndisponible(f"arnés no soportado en conversación de solo lectura: {harness}")
     exe = getattr(motor, "buscar_ejecutable", shutil.which)(base[0])
@@ -214,9 +217,9 @@ def invocar(root, prompt, cfg, sesion=None):
         entorno = motor.os.environ.copy()
         entorno.pop("CODEX_WINDOWS_REGISTERED_CORE", None)
         kwargs_lanzar["env"] = entorno
-    resolver_plazo = getattr(motor, "resolver_plazo", lambda v, d: d if v is None else float(v))
-    kwargs_lanzar["timeout"] = resolver_plazo(cfg.get("timeout_s"), 300)
-    kwargs_lanzar["inactividad"] = resolver_plazo(cfg.get("inactividad_s"), 120)
+    kwargs_lanzar["timeout"], kwargs_lanzar["inactividad"] = motor.perfiles.plazos_arnes(cfg, motor.config(root))
+    kwargs_lanzar["contexto"] = {"paso": "gateway", "esfuerzo": cfg.get("effort")}
+    kwargs_lanzar["modelo"] = cfg.get("model") or "predeterminado"
     try:
         codigo, m, salida = motor.lanzar(cmd, root, harness, entrada=entrada, **kwargs_lanzar)
     except OSError as error:
@@ -224,12 +227,30 @@ def invocar(root, prompt, cfg, sesion=None):
     fecha = motor.ahora()
     instante = motor.fecha_estado(fecha)
     modelo = cfg.get("model") or "predeterminado"
+    if motivo := m.get("intervencion"):
+        motor.registrar(
+            root,
+            {
+                **m,
+                "tipo": "gateway",
+                "fecha": fecha,
+                "arnes": harness,
+                "modelo": modelo,
+                "codigo": codigo,
+                "diagnostico": "intervencion",
+                "decision": "parar",
+            },
+        )
+        mensaje = f"Consulta detenida por intervención humana. {motivo}"
+        motor.avisar(root, "error", mensaje)
+        raise GatewayNoDisponible(mensaje)
     if codigo == 124:
         motor.registrar(
             root,
             {**m, "tipo": "gateway", "fecha": fecha, "arnes": harness, "modelo": modelo, "codigo": 124},
         )
-        raise ModeloIndisponible("inactividad del arnés" if m.get("inactividad") else "timeout del arnés")
+        causa = "sin progreso" if m.get("sin_progreso") else "inactividad" if m.get("inactividad") else "timeout"
+        return codigo, m.get("sesion"), f"{causa} del arnés"
     if codigo and getattr(motor, "acceso_suscripcion_denegado", lambda *_: False)(harness, salida):
         motor.registrar(
             root,
@@ -253,6 +274,9 @@ def invocar(root, prompt, cfg, sesion=None):
         hasta = (instante + timedelta(seconds=cuota)).astimezone(timezone.utc)
         raise ModeloIndisponible(f"cuota hasta {hasta.isoformat()}")
     texto_respuesta = extraer_respuesta(salida, harness)
+    motor.registrar(
+        root, {**m, "tipo": "gateway", "fecha": fecha, "arnes": harness, "modelo": modelo, "codigo": codigo}
+    )
     if not codigo and texto_respuesta.strip():
         motor.recuperar_cuota(root, harness, modelo)
     sesion_id = m.get("sesion")
@@ -272,6 +296,51 @@ def invocar(root, prompt, cfg, sesion=None):
     return codigo, sesion_id, texto_respuesta
 
 
+def _conversar_perfil(root, prompt, cfg, sesion, hay_reserva, tope):
+    recuperacion = supervision.Recuperacion(tope)
+    while True:
+        codigo, nueva, respuesta = invocar(root, prompt, cfg, sesion=sesion)
+        motivo = supervision.motivo_humano(codigo, respuesta)
+        if not codigo and respuesta.strip() and not motivo:
+            return nueva, respuesta
+        perdida = sesion and supervision.sesion_perdida(respuesta)
+        if motivo:
+            diagnostico, decision = "intervencion", "parar"
+        elif hay_reserva and (not codigo or not (sesion or nueva)):
+            diagnostico, decision = "fallo_tecnico", "reserva"
+        else:
+            datos = {
+                "inactividad": respuesta.startswith("inactividad"),
+                "sin_progreso": respuesta.startswith("sin progreso"),
+            }
+            diagnostico, decision = recuperacion.decidir(codigo, datos, respuesta, None)
+            if hay_reserva and diagnostico in ("fallo_repetido", "reintentos_agotados"):
+                decision = "reserva"
+        motor.registrar(
+            root,
+            {
+                "tipo": "supervision",
+                "fecha": motor.ahora(),
+                "paso": "gateway",
+                "arnes": cfg.get("harness", "claude"),
+                "modelo": cfg.get("model") or "predeterminado",
+                "codigo": codigo,
+                "diagnostico": diagnostico,
+                "decision": decision,
+            },
+        )
+        if decision == "parar":
+            if not codigo and not respuesta.strip():
+                raise ModeloIndisponible("respuesta vacía del modelo")
+            detalle = motivo or respuesta.strip()[-500:] or "respuesta vacía del modelo"
+            mensaje = f"Consulta detenida ({diagnostico.replace('_', ' ')}). {detalle}"
+            motor.avisar(root, "error", mensaje)
+            raise GatewayNoDisponible(mensaje)
+        if decision == "reserva":
+            raise ModeloIndisponible(respuesta.strip()[-500:] or "respuesta vacía del modelo")
+        sesion = None if perdida else supervision.sesion_valida(nueva) or sesion
+
+
 def conversar(root, usuario, texto):
     """Mantiene la conversación con el modelo del proyecto conservando la sesión."""
     cfg_todo = motor.config(root) if hasattr(motor, "config") else {}
@@ -279,7 +348,8 @@ def conversar(root, usuario, texto):
     cfg_tg = cfg_todo.get("telegram", {}) if isinstance(cfg_todo.get("telegram"), dict) else {}
     cfg = {**cfg_atenea, **cfg_tg}
     prompt = construir_prompt(root, texto)
-    configs_originales = [cfg] + motor.lista_reservas(cfg)
+    configs_originales = [cfg] if cfg.get("estricto") else [cfg] + motor.lista_reservas(cfg)
+    tope = supervision.limite(cfg_todo, cfg.get("reintentos_arnes"))
     configs_a_probar = motor.configuraciones_con_cuota(root, configs_originales)
     instante = motor.fecha_estado(motor.ahora())
     cuotas = motor.consumo_cuotas(root, instante)[1]
@@ -297,13 +367,8 @@ def conversar(root, usuario, texto):
             continue
         sesion = obtener_sesion(root, usuario, harness)
         try:
-            codigo, s_id, resp = invocar(root, prompt, cfg_actual, sesion=sesion)
-            if sesion and (codigo != 0 or not resp.strip()):
-                codigo, s_id, resp = invocar(root, prompt, cfg_actual, sesion=None)
-            if codigo != 0:
-                raise RuntimeError(f"Fallo al invocar al modelo (código {codigo}): {resp}")
-            if not resp.strip():
-                raise ModeloIndisponible("respuesta vacía del modelo")
+            hay_reserva = any(c in configs_a_probar for c in configs_originales[posicion + 1 :])
+            s_id, resp = _conversar_perfil(root, prompt, cfg_actual, sesion, hay_reserva, tope)
         except motor.ArnesAusente as error:
             motor.registrar_ausencia(root, "gateway", posicion, cfg_actual)
             motivos.append(f"{perfil}: arnés ausente: {error}")

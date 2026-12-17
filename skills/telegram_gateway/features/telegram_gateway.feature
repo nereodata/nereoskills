@@ -145,10 +145,11 @@ Característica: Continuidad de la conversación de Telegram con reservas
     Y la respuesta no espera a que se recupere la cuota
 
   @T-ADV-0026 @CA-M-2
-  Escenario: No ocultar un fallo ordinario como indisponibilidad
-    Dado un titular con sesión previa y una reserva disponible
-    Cuando la reanudación falla y el reintento sin sesión también falla sin cuota ni error de arranque
-    Entonces se conserva el tratamiento de error ordinario sin invocar reservas
+  Escenario: Recuperar la conversación en el perfil estricto
+    Dado un titular estricto con sesión previa y una reserva disponible
+    Cuando se interrumpe el turno por inactividad
+    Entonces se reintenta inmediatamente en la misma sesión con permisos de solo lectura
+    Y si se repite el fallo sin avance se informa y se detiene la consulta
 
   @B-ADV-0024
   Escenario: Tratar cuotas sin hora como supuestas de 300 segundos y permitir sondeo periódico

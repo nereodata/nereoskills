@@ -4,6 +4,12 @@ Todos los cambios relevantes de este proyecto se documentan en este archivo.
 
 ## [Sin publicar]
 
+## [1.3.13] - 2026-12-17
+
+### Corregido
+
+- **B-ADV-0060**. El orquestador y Telegram distinguen el avance real de la salida repetida. El motor conserva las sesiones que siguen progresando y recupera los fallos técnicos dentro de la entrega en curso, con el perfil y las reservas configurados.
+
 ## [1.3.12] - 2026-12-16
 
 ### Corregido

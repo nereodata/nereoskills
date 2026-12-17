@@ -478,6 +478,46 @@ class GatewayTests(unittest.TestCase):
         enviar_vivo.assert_not_called()
         self.assertTrue((self.root / motor.PID).exists())
 
+    def test_gateway_estricto_reintenta_sin_perder_lectura_ni_sesion_y_para_ante_bloqueo(self):
+        cfg = {
+            "telegram": {
+                "harness": "codex",
+                "model": "astra",
+                "effort": "max",
+                "estricto": True,
+                "reserva": [{"harness": "agy"}],
+            }
+        }
+        with (
+            patch.object(motor, "config", return_value=cfg),
+            patch.object(motor, "buscar_ejecutable", return_value="codex"),
+            patch.object(motor, "avisar") as aviso,
+            patch.object(
+                motor,
+                "lanzar",
+                side_effect=[
+                    (124, {"sesion": "hilo-1", "sin_progreso": True}, ""),
+                    (0, {"sesion": "hilo-1"}, "Respuesta"),
+                    (1, {}, "401 token caducado"),
+                ],
+            ) as lanzar,
+        ):
+            self.assertIn("Respuesta", self.responder("Consulta"))
+            self.assertEqual(lanzar.call_count, 2)
+            for intento in lanzar.call_args_list:
+                self.assertIsNone(intento.kwargs["timeout"])
+                self.assertEqual(intento.kwargs["inactividad"], 900)
+                self.assertIn('model_reasoning_effort="max"', intento.args[0])
+                self.assertIn("astra", intento.args[0])
+            cmd = lanzar.call_args.args[0]
+            self.assertIn("hilo-1", cmd)
+            self.assertIn('sandbox_mode="read-only"', cmd)
+            self.assertIn("401 token caducado", self.responder("Segunda consulta"))
+            self.assertEqual(lanzar.call_count, 3)
+            aviso.assert_called_once()
+        decisiones = [m["decision"] for m in motor.leer_metricas(self.root) if "decision" in m]
+        self.assertEqual(decisiones, ["reintentar", "parar"])
+
     def test_gateway_conmuta_a_reserva_ante_timeout_124_y_extrae_stream_json_agy(self):
         import json
 
@@ -514,6 +554,20 @@ class GatewayTests(unittest.TestCase):
 
         self.assertEqual(llamados, ["codex", "agy"])
         self.assertIn("Desde reserva", resp)
+
+    def test_gateway_respeta_intervencion_estructurada_sin_probar_reserva(self):
+        (self.root / "orchestration.json").write_text(
+            '{"telegram":{"harness":"agy","reserva":[{"harness":"codex"}]}}', encoding="utf-8"
+        )
+        salida = '{"event":"step_update","step_update":{"response":"para: humano"}}'
+        with (
+            patch.object(motor, "buscar_ejecutable", side_effect=lambda x: x),
+            patch.object(motor, "lanzar", return_value=(1, {"intervencion": "para: humano"}, salida)) as lanzar,
+            patch.object(motor, "avisar"),
+        ):
+            with self.assertRaisesRegex(gateway.GatewayNoDisponible, "intervención humana"):
+                gateway.conversar(self.root, 12345, "Consulta")
+        lanzar.assert_called_once()
 
 
 if __name__ == "__main__":

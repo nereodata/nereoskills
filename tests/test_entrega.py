@@ -96,6 +96,65 @@ class EntregaTests(unittest.TestCase):
         self.assertTrue((self.root / "archivo [1].txt").exists())
         self.assertEqual(motor.frontmatter(self.ficha)["status"], "in_progress")
 
+    def test_pregunta_humana_confirma_la_entrega_bloqueada_y_permite_reanudar(self):
+        def preguntar(root, rol, paso, iid, prompt):
+            (root / "avance.py").write_text("PARCIAL = True\n", encoding="utf-8")
+            motor.intervencion.solicitar(root, motor, iid, "¿Confirmas la decisión?", self.rama)
+            return 1, {"intervencion": "pregunta registrada"}, "Pregunta registrada"
+
+        with (
+            patch.object(motor, "_invocar_con_reservas", side_effect=preguntar),
+            patch.object(motor, "avisar") as aviso,
+        ):
+            self.assertEqual(motor.bucle(self.root, espera_max=0), 1)
+        aviso.assert_called_once_with(self.root, "bloqueo", "Q-0001: ¿Confirmas la decisión?")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertIn("PARCIAL", self.git("show", "HEAD:avance.py"))
+        self.assertEqual(motor.frontmatter(self.ficha)["status"], "blocked")
+        motor.responder_pregunta(self.root, "123", "Q-0001 Sí")
+        self.assertEqual(self.ejecutar(self.terminar), 0)
+
+    def test_recupera_dentro_de_la_entrega_con_sesion_perfil_y_ediciones(self):
+        perfil = {
+            "harness": "codex",
+            "model": "astra",
+            "effort": "max",
+            "estricto": True,
+            "reserva": [{"harness": "agy"}],
+        }
+        (self.root / "orchestration.json").write_text(json.dumps({"artemisa": perfil}), encoding="utf-8")
+        self.git("add", "orchestration.json")
+        self.git("commit", "-qm", "perfil")
+        parcial = self.root / "avance.py"
+
+        def simular(cmd, root, arnes, **kw):
+            self.assertEqual(arnes, "codex")
+            self.assertIn("astra", cmd)
+            self.assertIn('model_reasoning_effort="max"', cmd)
+            self.assertIn('approval_policy="never"', cmd)
+            self.assertIsNone(kw["timeout"])
+            self.assertIn(self.iid, kw["entrada"])
+            if not parcial.exists():
+                parcial.write_text("x = 1", encoding="utf-8")
+                return 124, {"sesion": "hilo-1", "inactividad": True}, ""
+            self.assertIn("resume", cmd)
+            self.assertIn("hilo-1", cmd)
+            self.assertIn('sandbox_mode="workspace-write"', cmd)
+            self.assertEqual(parcial.read_text(encoding="utf-8"), "x = 1")
+            return self.terminar()
+
+        with (
+            patch.object(motor, "buscar_ejecutable", return_value="codex"),
+            patch.object(motor, "lanzar", side_effect=simular) as lanzar,
+            patch.object(motor, "_dormir_con_espera", side_effect=AssertionError("espera técnica")),
+            patch.object(motor, "avisar"),
+        ):
+            self.assertEqual(motor.bucle(self.root, max_pasos=1, espera_max=0), 0)
+        self.assertEqual(lanzar.call_count, 2)
+        self.assertEqual(self.git("show", "HEAD:avance.py"), "x = 1")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertIn("reintentar", [r.get("decision") for r in motor.leer_metricas(self.root)])
+
     def test_no_confirma_en_otra_rama(self):
         def editar(*args):
             self.git("switch", "-qc", "otra")
@@ -132,7 +191,7 @@ class EntregaTests(unittest.TestCase):
         self.git("add", ".")
         self.git("commit", "-qm", "terminar ficha")
         self.git("config", "user.name", "")
-        self.assertEqual(self.ejecutar(lambda *args: (0, {}, "**Veredicto:** APROBADO")), 1)
+        self.assertEqual(self.ejecutar(lambda *args, **kw: (0, {}, "**Veredicto:** APROBADO")), 1)
         carpeta = self.root / "docs/review/versions"
         self.assertFalse((carpeta / "v1.3.11-arquitectura.md").exists())
         self.assertEqual(len(list(carpeta.glob("*.pendiente"))), 1)

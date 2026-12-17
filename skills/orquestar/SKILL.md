@@ -13,6 +13,13 @@ description: Lleva un producto de la idea a su última tarea sin parar. Invocada
 - **Consultar métricas y costes:** `adevv orquestar --metricas [ultima|todas|vX.Y]`
 - **Preguntas humanas pendientes:** `adevv orquestar --preguntas` y `adevv orquestar --responder <Q-ID> "<respuesta>"`
 
+## Supervisión y recuperación
+El bucle y `--agente` revisan el progreso cada 15 minutos. El supervisor compara el contenido del producto y del informe de revisión con los estados anteriores y reconoce operaciones nuevas del arnés. Los latidos, los identificadores y las repeticiones por sí solos no acreditan avance. Cada diagnóstico y su decisión quedan registrados en `orquestar_metricas.jsonl`.
+
+No hay un límite total por defecto. Puedes fijar `timeout_s` para imponerlo. El umbral de silencio `inactividad_s` es de 900 segundos. Los cambios en disco también cuentan como progreso durante el silencio.
+
+Ante un fallo técnico, el motor usa las reservas permitidas o reintenta inmediatamente dentro del paso, conservando el mandato, el perfil, las ediciones y la sesión disponible. Un perfil estricto nunca cambia de candidato. El motor se detiene y avisa si necesita una decisión humana o si reaparece el mismo fallo sin avance. `--reintentos-arnes` o `reintentos_arnes` limitan los reintentos a tres por defecto. El valor cero los desactiva. `esperas_reintento_s` ya no introduce pausas. Las cuotas del proveedor conservan su propio plazo de recuperación.
+
 ## Modo orquestado (cuando te invoca el bucle)
 1. **Un solo paso:** trabaja únicamente en el proyecto. Verifica los cambios y déjalos sin preparar. El motor gestiona la rama, el índice y el commit local. Esta regla prevalece sobre las indicaciones de Git de las skills interactivas. No pidas más permisos ni desactives el aislamiento.
 2. **Autonomía sin ceremonias:** sigue la política activa (`PROJECT.md` o política base). Si un bloqueo externo real impide avanzar sin decisión humana, regístralo con `adevv orquestar --preguntar <ID> "<pregunta concreta>"` y termina.
