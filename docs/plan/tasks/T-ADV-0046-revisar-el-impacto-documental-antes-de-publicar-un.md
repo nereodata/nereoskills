@@ -4,8 +4,8 @@ title: "Revisar el impacto documental antes de publicar una versión"
 type: tools
 weight: 100
 dificultad: media
-version: ""
-status: backlog
+version: "v1.4.0"
+status: planned
 depende_de: []
 created_at: 2026-12-17
 updated_at: 2026-12-17
