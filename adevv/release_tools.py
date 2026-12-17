@@ -4,12 +4,12 @@ import os
 import re
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 from typing import List, Tuple
 
 from adevv.yaml_lite import load_yaml
-from adevv.revisiones import ejecutar_preflight_worktree, pendientes_cierre
+from adevv.revisiones import EVIDENCIAS, clave_version, ejecutar_preflight_worktree, pendientes_cierre
+from adevv.revision_documental import motivo_bloqueo
 
 try:
     import tomllib
@@ -24,6 +24,10 @@ class ReleaseValidationError(ValueError):
     """Error de validacion antes de publicar una version."""
 
     pass
+
+
+class RevisionDocumentalPendiente(ReleaseValidationError):
+    """El estado documental del árbol candidato impide publicar."""
 
 
 def _get_git_env() -> dict[str, str]:
@@ -124,6 +128,48 @@ def _git(root, *args):
     return _ejecutar(root, ["git", *args])
 
 
+def _carpeta_principal(root):
+    git_dir, git_comun = _git(root, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir").splitlines()
+    return Path(git_dir) == Path(git_comun)
+
+
+def motivo_apertura(repo_dir, rama, objetivo):
+    """Bloquea la apertura de una versión mientras falte cerrar la anterior."""
+    root = Path(repo_dir)
+    if not (root / ".git").exists():
+        return ""
+    if not _carpeta_principal(root):
+        return "Abre la versión desde la carpeta principal del repositorio."
+    if rama != "main":
+        return f"Estás en {rama}. Cierra la versión en curso y vuelve a main antes de abrir {objetivo}."
+    anterior = clave_version((_configuracion(root).get("project") or {}).get("version"))
+    nueva = clave_version(objetivo)
+    if not nueva:
+        return ""
+    ramas = _git(
+        root, "for-each-ref", "--no-merged=main", "--format=%(refname:short)", "refs/heads/release", "refs/heads/hotfix"
+    )
+    for rama_previa in ramas.splitlines():
+        vk = clave_version(rama_previa.partition("/")[2])
+        if vk and vk < nueva:
+            tag = f"v{'.'.join(map(str, vk))}"
+            etiquetada = _git(root, "tag", "--merged", "main", "--list", tag, "--format=%(objecttype)") == "tag"
+            publicada = etiquetada and _git(root, "rev-parse", f"{rama_previa}^{{tree}}") == _git(
+                root, "rev-parse", f"{tag}^{{tree}}"
+            )
+            if not publicada:
+                return f"Cierra e integra {rama_previa} en main antes de abrir {objetivo}."
+    if not anterior or anterior == (0, 0, 0):
+        return ""
+    etiqueta = f"v{'.'.join(map(str, anterior))}"
+    cerrada = _git(root, "tag", "--merged", "main", "--list", etiqueta, "--format=%(objecttype)") == "tag"
+    if anterior > nueva or (anterior == nueva and cerrada):
+        return f"{objetivo} ya no es una versión nueva en main. Revisa las fichas que le quedan asignadas."
+    if anterior < nueva and (not cerrada or pendientes_cierre(root, etiqueta)):
+        return f"Cierra y etiqueta {etiqueta} en main antes de abrir {objetivo}."
+    return ""
+
+
 def validar_publicacion(
     repo_dir: Path, target_tag: str, origin_url: str | None = None, *, cfg: dict | None = None
 ) -> Tuple[bool, str]:
@@ -133,6 +179,9 @@ def validar_publicacion(
     if not re.fullmatch(r"v\d+\.\d+\.\d+", target_tag):
         raise ReleaseValidationError("La etiqueta debe tener formato vX.Y.Z.")
     norm_target = target_tag[1:]
+    motivo_documental = motivo_bloqueo(repo_dir, target_tag)
+    if motivo_documental:
+        raise RevisionDocumentalPendiente(motivo_documental)
     if (repo_dir / "pyproject.toml").exists() or not config:
         pkg_ver = _read_package_version(repo_dir)
         if pkg_ver != norm_target:
@@ -172,13 +221,18 @@ def validar_publicacion(
 def publicar_version(
     repo_dir: Path, target_tag: str, origin_url: str | None = None, *, rama: str | None = None, cfg: dict | None = None
 ) -> None:
-    """Prepara en aislamiento y publica main y etiqueta en una transacción atómica."""
+    """Valida la integración en la carpeta principal y publica main y etiqueta juntas."""
     root = Path(repo_dir).resolve()
     config = _configuracion(root, cfg)
     validar_publicacion(root, target_tag, origin_url, cfg=config)
     if _git(root, "status", "--porcelain"):
         raise ReleaseValidationError("El árbol está sucio.")
-    rama = rama or _git(root, "branch", "--show-current")
+    if not _carpeta_principal(root):
+        raise ReleaseValidationError("Publica desde la carpeta principal del repositorio.")
+    rama_inicial = _git(root, "branch", "--show-current")
+    if not rama_inicial:
+        raise ReleaseValidationError("Activa la rama de la versión antes de publicar.")
+    rama = rama or rama_inicial
     original = _git(root, "rev-parse", "refs/heads/main")
     release = _git(root, "rev-parse", rama)
     remote = origin_url or "origin"
@@ -186,43 +240,60 @@ def publicar_version(
     if not remoto:
         raise ReleaseValidationError("No existe main en el remoto.")
     _git(root, "fetch", "--no-tags", "--no-write-fetch-head", remote, remoto[0])
-    published = False
     created_tag = False
-    with tempfile.TemporaryDirectory(prefix="adevv-release-") as tmp:
-        worktree = Path(tmp).resolve() / "release"
+    _git(root, "switch", "--detach", original)
+    try:
+        _git(root, "merge", "--ff-only", remoto[0])
         try:
-            _git(root, "worktree", "add", "--detach", str(worktree), original)
-            _git(worktree, "merge", "--ff-only", remoto[0])
-            _git(worktree, "merge", "--no-ff", release, "-m", f"chore(release): {target_tag}")
-            validar_publicacion(worktree, target_tag, origin_url)
-            config = _configuracion(worktree, cfg)
-            timeout = (config.get("release") or {}).get("preflight_timeout", 600)
-            if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout < float("inf"):
-                raise ReleaseValidationError("release.preflight_timeout debe ser positivo y finito (segundos).")
-            for command in (config.get("release") or {}).get("preflight", []):
+            _git(root, "merge", "--no-ff", release, "-m", f"chore(release): {target_tag}")
+        except RuntimeError:
+            if (root / _git(root, "rev-parse", "--git-path", "MERGE_HEAD")).exists():
+                _git(root, "merge", "--abort")
+            raise
+        try:
+            validar_publicacion(root, target_tag, origin_url)
+        except RevisionDocumentalPendiente as exc:
+            raise RevisionDocumentalPendiente(
+                f"El árbol integrado requiere otro dictamen. Incorpora main a la rama candidata antes de volver a "
+                f"ejecutar la revisión de {target_tag}."
+            ) from exc
+        config = _configuracion(root, cfg)
+        timeout = (config.get("release") or {}).get("preflight_timeout", 600)
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout < float("inf"):
+            raise ReleaseValidationError("release.preflight_timeout debe ser positivo y finito (segundos).")
+        for command in (config.get("release") or {}).get("preflight", []):
+            try:
                 try:
-                    ejecutar_preflight_worktree(root, worktree, command, _ejecutar, timeout=timeout)
-                except (RuntimeError, subprocess.TimeoutExpired) as error:
-                    raise RuntimeError(f"Fallo de preflight: {error}") from error
-            if _git(worktree, "status", "--porcelain"):
-                raise RuntimeError("El preflight dejó el árbol sucio.")
-            _git(worktree, "tag", "-a", target_tag, "-m", f"Release {target_tag}")
-            created_tag = True
-            commit = _git(worktree, "rev-parse", "HEAD")
-            _git(
-                worktree,
-                "push",
-                "--atomic",
-                remote,
-                f"{commit}:refs/heads/main",
-                f"refs/tags/{target_tag}:refs/tags/{target_tag}",
-            )
-            published = True
-        finally:
-            if worktree.exists():
-                _git(root, "worktree", "remove", "--force", str(worktree))
-            if created_tag and not published:
+                    _git(root, "check-ignore", "--quiet", "--", EVIDENCIAS)
+                    guardar = True
+                except RuntimeError:
+                    guardar = False
+                ejecutar_preflight_worktree(root, root, command, _ejecutar, timeout=timeout, guardar_evidencia=guardar)
+            except (RuntimeError, subprocess.TimeoutExpired) as error:
+                raise RuntimeError(f"Fallo de preflight: {error}") from error
+        if _git(root, "status", "--porcelain"):
+            raise RuntimeError("El preflight dejó cambios en la carpeta principal.")
+        _git(root, "tag", "-a", target_tag, "-m", f"Release {target_tag}")
+        created_tag = True
+        commit = _git(root, "rev-parse", "HEAD")
+        _git(
+            root,
+            "push",
+            "--atomic",
+            remote,
+            f"{commit}:refs/heads/main",
+            f"refs/tags/{target_tag}:refs/tags/{target_tag}",
+        )
+    except BaseException as error:
+        try:
+            if created_tag:
                 _git(root, "tag", "-d", target_tag)
+            if _git(root, "status", "--porcelain"):
+                raise RuntimeError("La carpeta principal conserva cambios pendientes. Revisa git status.")
+            _git(root, "switch", rama_inicial)
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as restauracion:
+            raise RuntimeError(f"{error}\n{restauracion}") from error
+        raise
     try:
         _git(root, "update-ref", "refs/heads/main", commit, original)
         _git(root, "checkout", "main")

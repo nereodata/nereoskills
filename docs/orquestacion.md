@@ -8,6 +8,10 @@ Vista general del motor ligero de orquestación (`skills/orquestar/orquestar.py`
 2. **Modelos, dificultad y reservas (`perfiles.py`)**: cada rol (`atenea`, `artemisa`, `hades`, `clio`, `cronos`) resuelve su arnés, modelo y esfuerzo según la `dificultad` (`sencilla` | `media` | `dificil`) o el `perfil` explícito de la ficha, probando `reserva` en orden ante cuota agotada, arnés ausente o acceso por suscripción deshabilitado.
 3. **Revisiones directas sin agente secretario**: `revisar-plataforma`, `revisar-tarea` y `revisar-version` invocan directamente a Hades desde Python, sellan `Producto revisado: <huella>` y hacen commit directo. `revisar-tarea` solo se exige cuando el cambio toca superficies críticas (`adevv/`, `skills/`, `agents/`, `workflows/`, `pyproject.toml`, `orchestration.json`, `PROJECT.md`) o existe un informe previo rechazado.
 4. **Caché de verificación por `huella_producto`**: `adevv orquestar --verificar "<cmd>"` y la suite de cierre de versión se indexan por la huella de los ficheros de producto (ignorando `docs/plan/` y `docs/review/`), evitando reejecutar la suite tras commits documentales.
+
+Al cerrar una versión, el bucle revisa primero los manuales, tutoriales y guías que pueden verse afectados por el cambio. La revisión incluye documentos ausentes del diff y guarda el dictamen con la huella del producto. Si aparecen correcciones, el bucle crea tareas de esa versión y vuelve al cierre cuando las haya resuelto. La publicación exige un dictamen vigente sin correcciones.
+
+Abre y cierra las versiones desde la carpeta principal. Si la anterior sigue abierta, el bucle indica qué versión hay que cerrar antes de abrir la siguiente. Los worktrees se reservan para peticiones explícitas de desarrollo paralelo.
 5. **Tope corto y bloqueo limpio**: si un ítem acumula `--reintentos` intentos sin progreso (2 por defecto), pasa a `status: blocked` con diagnóstico claro en lugar de ciclar indefinidamente.
 6. **Métricas append-only**: pasos, invocaciones a roles, verificaciones y eventos de cuota quedan registrados en `orquestar_metricas.jsonl` (`adevv metricas`, `adevv agentes`).
 

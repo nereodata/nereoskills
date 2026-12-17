@@ -12,14 +12,15 @@ Esta skill formaliza la apertura de un nuevo bloque funcional (release), creando
 ## Pasos de la Skill
 
 ### 1. Validación Previa
+- Trabaja desde la carpeta principal del repositorio. Usa un worktree únicamente si el usuario ha pedido desarrollo paralelo de forma explícita.
 - Verificar que la rama activa es `main`.
 - Verificar que no hay cambios pendientes (staged, unstaged o untracked relevantes).
-- Verificar que `main` está en el tag de la última release (ej. `git describe --tags --exact-match HEAD`).
-- Si alguna validación falla, informar al usuario y detenerse.
+- Verificar que la versión anterior está cerrada, integrada y etiquetada en `main`. Los commits de planificación posteriores al tag pueden formar parte de la nueva rama.
+- Si la versión anterior sigue abierta, indicar al usuario qué queda por cerrar y detener la apertura. Continuar cuando el usuario confirme el cierre o pida expresamente completarlo.
 
 ### 2. Determinación de la Versión Target
 - Leer la versión actual de `task_config.yaml` → `project.version`.
-- Solicitar al usuario la versión target (ej. `v1.2`). Si no la proporciona, sugerir el incremento Minor automático.
+- Usar la versión solicitada o la próxima versión del plan si el usuario pide la siguiente. Si no hay versión planificada, usar el siguiente incremento minor.
 - Validar que el formato es `vX.Y` (sin patch, el patch siempre arranca en `.0`).
 - Validar que la versión target es superior a la actual.
 - Ejecutar `adevv fichas-pendientes vX.Y` desde `main`. Si aparecen fichas de la versión en otros worktrees, incluir el aviso en el resumen de apertura para que se puedan integrar sus commits o recuperar las que aún estén sin commit.

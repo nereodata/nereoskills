@@ -12,7 +12,7 @@ outputs:
 
 # Skill: Añadir Tarea al Backlog (/task-add)
 
-Crea y registra una nueva tarea de backlog siguiendo el formato Issue-as-Code v3.0. El alta se completa con un commit en la rama activa, en el worktree actual. Una ficha puede estar asignada a cualquier versión aunque la rama activa corresponda a otra. La ficha llegará a `main` al integrar la rama.
+Crea y registra una nueva tarea de backlog siguiendo el formato Issue-as-Code v3.0. El alta se completa con un commit en la rama activa, desde la carpeta principal. Una ficha puede asignarse a una versión futura sin abrirla. Si el usuario también pide abrirla, aplica /start-version y comprueba el cierre de la anterior antes de cambiar de rama. Usa un worktree solo por petición explícita de desarrollo paralelo.
 
 ## 🎯 Qué es una Tarea Padre
 

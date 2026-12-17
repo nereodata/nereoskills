@@ -7,9 +7,12 @@ description: Gestión de lanzamientos y etiquetado de versiones (Release Managem
 
 Formaliza el cierre de una versión del proyecto y su etiquetado.
 
+Ejecuta el cierre en la carpeta principal del repositorio.
+
 ## 📋 Pasos de la Skill
 
 ### 1. Pre-Release (Validación)
+- **Revisión documental primero.** Ejecuta `adevv orquestar` en la rama de la versión para revisar los manuales, tutoriales y guías que pueda afectar el cambio, incluidos los que no aparecen en el diff. Si se detectan correcciones, el motor crea las tareas de la misma versión y las resuelve antes de continuar el cierre.
 - **Rama**: `release/vX.Y` o `hotfix/vX.Y.Z` → coincide con `task_config.yaml::project.version`.
 - **Backlog**: Tareas cerradas (ver `adevv release completitud` si necesario).
 - Ejecutar `adevv fichas-pendientes vX.Y.Z` desde la rama que se va a cerrar e incluir cualquier aviso al confirmar el cierre.
@@ -27,7 +30,7 @@ Formaliza el cierre de una versión del proyecto y su etiquetado.
   ```bash
   python -c "from pathlib import Path; from adevv.release_tools import publicar_version; publicar_version(Path.cwd(), 'vX.Y.Z')"
   ```
-- La función valida manifiestos, changelog y etiquetas; prepara el merge en un worktree aislado y evalúa `release.preflight` reutilizando la evidencia acreditada del proyecto si el árbol integrado coincide exactamente con el árbol ya verificado (o reejecutándolo si el merge con `main` introduce cambios). Publica `main` y la etiqueta anotada mediante un único push atómico. Un fallo anterior al push conserva la rama y el árbol originales. Respeta además las políticas de `task_config.yaml::release.restricciones` para `validar`, `cerrar_local`, `etiquetar` y `publicar`.
+- La función exige una revisión documental vigente, valida manifiestos, changelog y etiquetas, y prepara el merge en la carpeta principal. Evalúa `release.preflight` sobre el árbol integrado y reutiliza evidencias del mismo producto. Publica `main` y la etiqueta anotada mediante un único push atómico. Ante un fallo previo al push, vuelve a la rama original si el árbol sigue limpio. Si el preflight deja ediciones, las conserva e indica cómo revisar el estado.
 - Tras éxito queda en `main`. Eliminar la rama release cerrada con `git branch -d release/vX.Y`.
 - Para hotfix, si hay una release abierta, integrar después el fix en ella y publicar esa rama como antes.
 
