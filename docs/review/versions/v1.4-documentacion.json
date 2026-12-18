@@ -1,0 +1,11 @@
+{
+  "version": "v1.4",
+  "base": "0391f4b1cca4149389e935faf387331a828d59d3",
+  "huella": "6cfd3248ce65b05c98a4266e1023ccc4fb16f30b8e5c1470045de1e5077f4503",
+  "alcance": "Revisado el impacto documental del parche de v1.4 frente a PROJECT.md y al comportamiento implementado: revisión de manuales y guías aunque no aparezcan en el diff, registro y reapertura de correcciones en la misma versión, vigencia del dictamen por huella del producto y bloqueo de publicación; apertura desde main tras integrar y etiquetar la versión anterior; publicación desde la carpeta principal con validación del árbol integrado y conservación de ediciones ante fallos; ejecución de la colección de pruebas con python -m tests.suite. Leídos íntegramente README.md y docs/orquestacion.md, incluidas las secciones sin cambios. Contrastados también el intercambio temporal del revisor en Windows y las regresiones POSIX, que no introducen nuevas instrucciones de uso. La documentación candidata refleja el comportamiento vigente y no requiere correcciones.",
+  "revisados": [
+    "README.md",
+    "docs/orquestacion.md"
+  ],
+  "correcciones": []
+}
