@@ -23,7 +23,6 @@ from adevv.store import (
     get_config,
     get_update_state,
     set_active_info,
-    set_config,
     set_update_state,
 )
 from adevv.sync import EstadoDestino, sincronizacion_bloqueada, sincronizar_destinos
@@ -461,7 +460,6 @@ def evaluar_tabla(
     dentro_orquestacion: bool = False,
 ) -> Dict[str, Any]:
     """Evalúa la tabla de actualización de forma pura sin efectos secundarios de E/S."""
-    version_actual = active_info.get("version", __version__) if active_info else __version__
     origen_tipo = active_info.get("origen", "publicada") if active_info else "publicada"
 
     if not forzada and not config.get("auto_update", True):

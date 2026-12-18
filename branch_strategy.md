@@ -32,26 +32,9 @@ Se emplea un modelo de Trunk-Based Development adaptado donde las ramas se aline
 
 ## 3. Estrategia de Merge
 
-Al integrar una rama hacia `main`, se utiliza **squash merge**:
+La skill `/release` usa el publicador de Adevv desde la carpeta principal, en la rama de la versión. El motor prepara la integración a partir de `main` y usa `git merge --no-ff` tanto para versiones como para parches. Así conserva los commits de cada ficha y sus revisiones. Para consultar las entregas en orden usa `git log --first-parent main`.
 
-```bash
-git checkout main
-git merge --squash release/v1.2
-git commit -m "chore(release): v1.2.0"
-git tag -a v1.2.0 -m "Release v1.2.0"
-```
-
-**Justificación:**
-*   `main` mantiene un historial limpio: un commit = una release.
-*   El historial granular (commits individuales de cada tarea) se conserva en la rama `release/` y queda accesible vía `git log release/v1.2`.
-*   Facilita revertir una release completa con un solo `git revert`.
-
-**Excepción — Hotfixes:** Los hotfixes se integran con **merge commit** (no squash), ya que suelen ser un único commit y es importante preservar la trazabilidad directa del parche.
-
-```bash
-git checkout main
-git merge hotfix/v1.1.1
-```
+Tras verificar el árbol integrado, el publicador envía `main` y la etiqueta anotada en un único push atómico. La publicación requiere autorización. Si falla la verificación previa, el motor vuelve a la rama original cuando el árbol está limpio. Si quedan ediciones, las conserva para que se puedan revisar.
 
 ## 4. Protección de `main`
 
@@ -95,7 +78,7 @@ Para prevenir esta situación:
 
 Este modelo **no incluye rama de staging** de forma intencional. La validación se realiza directamente en la rama `release/vX.Y` antes del merge a `main`:
 
-*   Las skills `/review-code` y `/review-test` se ejecutan como parte del proceso de `/release`.
+*   El motor comprueba las revisiones requeridas, el informe documental y las pruebas de la versión antes de publicar.
 *   La rama `release/` actúa como entorno de integración y validación.
 
 **Cuándo reevaluar esta decisión:**
@@ -131,7 +114,7 @@ main (v1.1.0) ── tag: v1.1.0
   │     merge → release/v1.2 (incorporar el fix)
   │
   │   (bloque completo y validado)
-  │   /release → squash merge → main (tag v1.2.0)
+  │   /release → merge commit → main (tag v1.2.0)
   │
 main (v1.2.0) ─────────> ¡Lanzamiento Oficial v1.2.0!
   │

@@ -4,18 +4,20 @@ title: "Visor gráfico: registro de proyectos y estado de cada uno"
 type: funcional
 weight: 100
 dificultad: dificil
-version: "v1.4.0"
+version: "v1.6.0"
 status: planned
 depende_de: []
 origen: "Petición del usuario: visor gráfico del estado de los proyectos (movido a v1.4 para dedicar v1.3 a adelgazar el motor)"
 created_at: 2026-10-26
-updated_at: 2026-11-14
+updated_at: 2026-12-18
 ---
 
 # T-ADV-0027: Visor gráfico: registro de proyectos y estado de cada uno
 
 ## 🎯 Objetivo de Negocio
-Ver de un vistazo, en una sola ventana, todos los proyectos que gestiona Adevv en la máquina y en qué punto está cada uno, sin abrir cada repositorio ni preguntar en cada arnés. Es la base del visor de v1.2, sobre la que se montan la vista de agentes (T-ADV-0028) y el chat (T-ADV-0029).
+Ver de un vistazo, en una sola ventana, todos los proyectos que gestiona Adevv en la máquina y en qué punto está cada uno, sin abrir cada repositorio ni preguntar en cada arnés. Es la base del visor, sobre la que se montan la vista de agentes (T-ADV-0028) y el chat (T-ADV-0029).
+
+El [acuerdo de alcance de 1.4](../versions/v1.4.md) traslada el visor a 1.6. Reutilizar el registro común de T-ADV-0049 y el diagnóstico de T-ADV-0060. Verificar ambas dependencias al asignar la 1.5.
 
 ## 📋 Criterios de Aceptación (Nivel Máster)
 - [ ] **CA-M-1 (Registro de proyectos):** un registro por máquina en el almacén de Adevv (p. ej. `~/.adevv/proyectos.json`) con los proyectos gestionados. Desde el visor (y con `adevv proyectos añadir|quitar|listar`) se añade un proyecto existente (carpeta con `task_config.yaml`) o se quita del registro sin tocar el proyecto. `adevv orquestar` registra automáticamente el proyecto en el que se lanza.

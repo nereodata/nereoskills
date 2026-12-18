@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -26,7 +27,8 @@ if str(_REPO_ROOT) not in sys.path and (_REPO_ROOT / "adevv").is_dir():
     sys.path.insert(0, str(_REPO_ROOT))
 
 from adevv import backlog as altas_backlog  # noqa: E402
-from adevv import contexto_ejecucion, entrega, registro_metricas, supervision, yaml_lite  # noqa: E402
+from adevv import contexto_ejecucion, entrega, registro_metricas, revision_documental, supervision, yaml_lite  # noqa: E402
+from adevv.release_tools import motivo_apertura  # noqa: E402
 from adevv.revisiones import (  # noqa: E402
     EVIDENCIAS,
     carpetas_maestras,
@@ -116,6 +118,7 @@ PROPIOS = (
     "telegram.parar",
     intervencion.ARCHIVO,
     ".adevv-metricas/",
+    ".adevv-documentacion/",
     ".env",
 )
 
@@ -602,6 +605,9 @@ def estado(root: Path, docs: str = "docs/requirements") -> tuple:
     v = nombre_version(vk)
     prefijos_validos = (f"release/{v}", f"hotfix/{v}", f"release/v{vk[0]}.{vk[1]}")
     if not rama_actual or not any(rama_actual == p for p in prefijos_validos):
+        motivo = motivo_apertura(root, rama_actual, v)
+        if motivo:
+            return ("PARAR", motivo)
         return ("PASO", "start-version", v)
 
     suyas = [i for i in items if vkey(i["version"]) == vk]
@@ -641,6 +647,12 @@ def estado(root: Path, docs: str = "docs/requirements") -> tuple:
         if en_espera:
             partes.append(f"en espera {', '.join(en_espera)}")
         return ("PARAR", f"Bloqueos en {v}: {'; '.join(partes)}.")
+
+    revision_doc = revision_documental.consultar(root, v)
+    if revision_doc is not None:
+        informe_doc = revision_doc.vigente()
+        if informe_doc is None or informe_doc["correcciones"]:
+            return ("PASO", "revisar-documentacion", v, rama_actual)
 
     # 4. Cierre de versión: revisión transversal y producto opcional
     arq = root / f"docs/review/versions/{v}-arquitectura.md"
@@ -1305,6 +1317,131 @@ def _confirmar_rechazo_version(root, version, rama, *, escalar=True):
     return ""
 
 
+def _registrar_correcciones_documentales(revision, correcciones):
+    root, version = revision.root, revision.version
+    antes = {item["id"]: item for item in backlog(root)}
+    pendientes = []
+    try:
+        with altas_backlog.operacion(root) as altas:
+            for correccion in correcciones:
+                documento = correccion["documento"]
+                titulo = f"Actualizar la documentación de {documento}"
+                version_ficha = "v" + ".".join(map(str, vkey(version)))
+                detalle = (
+                    f"## Cambio que afecta al documento\n\n{correccion['motivo']}\n\n"
+                    f"## Resultado esperado\n\n{correccion['resultado']}\n"
+                )
+                borrador = (
+                    f"---\ntitle: {json.dumps(titulo, ensure_ascii=False)}\ntype: funcional\ndificultad: sencilla\n"
+                    f'version: "{version_ficha}"\nstatus: planned\norigen: revisión documental {version}\n'
+                    f"huella_revision_documental: {revision.huella}\n"
+                    f"---\n\n# {{{{ID}}}} · {titulo}\n\n{detalle}"
+                )
+                alta = altas.nueva(
+                    "tarea", borrador, solicitud=revision_documental.clave_correccion(version, correccion)
+                )
+                anterior = antes.get(alta.id)
+                if anterior is None or anterior["status"] in ("planned", "in_progress", "blocked"):
+                    pendientes.append(alta.id)
+                elif anterior["status"] == "completed":
+                    fm = frontmatter(alta.ficha)
+                    if fm.get("huella_revision_documental") != revision.huella:
+                        texto = alta.ficha.read_text(encoding="utf-8")
+                        cabecera, separador, cuerpo = texto.partition("\n---\n")
+                        cabecera = re.sub(r"^status:.*$", "status: planned", cabecera, flags=re.M)
+                        cabecera = re.sub(
+                            r"^huella_revision_documental:.*$",
+                            f"huella_revision_documental: {revision.huella}",
+                            cabecera,
+                            flags=re.M,
+                        )
+                        cabecera = re.sub(
+                            r"^updated_at:.*$",
+                            f"updated_at: {datetime.now().date().isoformat()}",
+                            cabecera,
+                            flags=re.M,
+                        )
+                        texto = cabecera + separador + cuerpo.rstrip() + "\n\n" + detalle
+                        altas.actualizar(
+                            alta.ficha, alta.id, texto, f"docs(plan): [{alta.id}] reabrir corrección documental"
+                        )
+                        pendientes.append(alta.id)
+    except altas_backlog.AltaError as exc:
+        raise entrega.EntregaError(f"No se pudo registrar la corrección documental: {exc}") from exc
+    if not pendientes:
+        raise entrega.EntregaError(
+            "Las correcciones registradas siguen pendientes de acreditarse en la revisión documental."
+        )
+    print(f"[orquestar] Correcciones documentales pendientes en {version}: {', '.join(pendientes)}.", flush=True)
+
+
+@contextlib.contextmanager
+def _directorio_revision(padre):
+    """Comparte el intercambio con el revisor sin cambiar permisos del proyecto."""
+    # En Windows, TemporaryDirectory usa 0700 y excluye al usuario del sandbox.
+    # mkdir con el modo predeterminado hereda la ACL de la carpeta de trabajo.
+    ruta = padre / f".adevv-revision-{uuid.uuid4().hex}"
+    ruta.mkdir(mode=0o777 if os.name == "nt" else 0o700)
+    try:
+        yield ruta
+    finally:
+        shutil.rmtree(ruta)
+
+
+def _revisar_documentacion(root, version, rama, reintentos):
+    revision = revision_documental.consultar(root, version)
+    if revision is None:
+        return "OK"
+    existente = revision.vigente()
+    if existente is not None:
+        if existente["correcciones"]:
+            _registrar_correcciones_documentales(revision, existente["correcciones"])
+        return "OK"
+
+    ref = entrega.iniciar(root, rama)
+    temporales = root / ".adevv-documentacion"
+    entrega.comprobar_ruta(root, temporales / "cambios.patch")
+    temporales.mkdir(exist_ok=True)
+    with _directorio_revision(temporales) as temporal:
+        entrada = temporal / "cambios.patch"
+        informe = temporal / "documentacion.json"
+        entrada.write_text(revision.resumen_cambios(), encoding="utf-8")
+        instrucciones = (
+            f"Revisa el impacto documental de {version} a partir de `{entrada.relative_to(root).as_posix()}`. "
+            "Lee los manuales, tutoriales y guías que expliquen el comportamiento afectado aunque no se hayan "
+            "editado. Consulta estos candidatos dentro del proyecto:\n"
+            + "\n".join(f"- {ruta}" for ruta in revision.archivos)
+            + f"\nEscribe el dictamen como JSON en `{informe.relative_to(root).as_posix()}`. "
+            'Usa las claves "alcance" (resumen de lo comprobado), "revisados" (rutas leídas) y "correcciones" '
+            '(una entrada por documento con "documento", "motivo" y "resultado"). '
+            "Con documentación vigente, devuelve correcciones vacías. Usa exclusivamente la ruta del dictamen."
+        )
+        mandato = construir_prompt_agente(root, "hades", instrucciones)
+        codigo, datos, _ = _invocar_supervisado(
+            root, "hades", "revisar-documentacion", version, mandato, reintentos, ref=ref, informes=[(informe, None)]
+        )
+        entrega.verificar_referencia(root, ref)
+        if datos.get("sin_cuota"):
+            return "CUOTA"
+        if codigo:
+            return "FALLO"
+        entrega.comprobar_ruta(root, informe)
+        try:
+            evidencia = revision.sellar(informe.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise entrega.EntregaError(f"Revisión documental incompleta para {version}: {exc}") from exc
+
+    if huella_producto(root) != revision.huella:
+        raise entrega.EntregaError(f"El producto cambió durante la revisión documental de {version}.")
+    entrega.comprobar_ruta(root, revision.ruta)
+    revision.ruta.parent.mkdir(parents=True, exist_ok=True)
+    revision.ruta.write_text(json.dumps(evidencia, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    entrega.confirmar(root, ref, f"docs(review): revisar impacto documental de {version}", permitidas={revision.ruta})
+    if evidencia["correcciones"]:
+        _registrar_correcciones_documentales(revision, evidencia["correcciones"])
+    return "OK"
+
+
 def _dictamen_explicito(texto: str) -> bool:
     cabecera = texto.lstrip().partition("\n")[0].strip()
     return re.fullmatch(r"\*\*Veredicto:\*\*[ \t]+(?:APROBADO|RECHAZADO)", cabecera, re.I) is not None
@@ -1346,8 +1483,8 @@ def _ejecutar_revision_directa(
     with contextlib.ExitStack() as pila:
         destino_nuevo = destino
         if requiere_dictamen_nuevo:
-            temporal = pila.enter_context(tempfile.TemporaryDirectory(prefix=".adevv-revision-", dir=destino.parent))
-            destino_nuevo = Path(temporal) / destino.name
+            temporal = pila.enter_context(_directorio_revision(destino.parent))
+            destino_nuevo = temporal / destino.name
         mandato = construir_prompt_agente(
             root,
             "hades",
@@ -2108,6 +2245,16 @@ def bucle(
             pasos_hechos += 1
             etiqueta = " ".join(str(x) for x in (paso, arg, rama) if x)
             print(f"\n[orquestar] {pasos_hechos}. PASO: {etiqueta}", flush=True)
+
+            if paso == "revisar-documentacion":
+                resultado_doc = _revisar_documentacion(root, arg, rama, reintentos_arnes)
+                if resultado_doc == "OK":
+                    continue
+                if resultado_doc == "CUOTA" and _esperar_cuota_si_procede(root, espera_max):
+                    pasos_hechos -= 1
+                    continue
+                print(f"[orquestar] PARAR: revisión documental pendiente para {arg}.", flush=True)
+                return 1
 
             # Pasos de revisión: Hades directo sin agente secretario
             if paso in perfiles.REVISION:

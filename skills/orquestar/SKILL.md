@@ -33,8 +33,9 @@ Ante un fallo técnico, el motor usa las reservas permitidas o reintenta inmedia
 | `start-version` | Actualiza los manifiestos con la versión indicada | manifiestos alineados en el árbol de trabajo |
 | `task-dev` | Ejecuta `/task-dev <ID>` | ficha en `status: completed` y cambios verificados |
 | `bug-fix` | Ejecuta `/bug-fix <ID>` | ficha en `status: completed` y cambios verificados |
+| `revisar-documentacion` | Revisa la documentación de uso afectada y registra correcciones en la misma versión | dictamen vigente sin correcciones |
 | `resolver-version` | Resuelve los hallazgos bloqueantes de `docs/review/versions/<V>-arquitectura.md` (o escala con `--preguntar <V>`) | correcciones verificadas |
 | `revisar-producto` | Ejecuta `/revisar-producto` sobre la versión | `vX.Y-producto.md` con `**Decisión:** PENDIENTE` |
 | `aplicar-producto` | Ejecuta `/revisar-producto` (`aplicar-producto`) | `**Decisión:** APLICADA` |
 
-*(Las revisiones `revisar-plataforma`, `revisar-tarea` y `revisar-version` las lanza directamente el motor contra Hades sin agente intermediario).*
+*(El motor lanza las revisiones `revisar-plataforma`, `revisar-tarea`, `revisar-documentacion` y `revisar-version` directamente con Hades).*

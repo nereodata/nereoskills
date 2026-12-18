@@ -675,9 +675,14 @@ class LectorProyectoMcpTests(unittest.TestCase):
         (self.root / ".orchestration/estado.json").write_text("{}", encoding="utf-8")
         (self.root / "dist").mkdir()
         (self.root / "dist/bundle.js").write_text("console.log(1);", encoding="utf-8")
-        (self.root / "lote").mkdir()
-        for i in range(1050):
-            (self.root / f"lote/f_{i:04d}.txt").write_text("ok\n", encoding="utf-8")
+        reales = list(lector._iterar_ficheros_legibles(self.root, self.root))
+        self.assertFalse(any(rel.startswith((".orchestration/", "dist/")) for _, rel in reales))
+        # La regla de corte solo necesita un inventario grande. El contenido
+        # sigue leyéndose de un archivo real por cada candidato inspeccionado.
+        muestra = self.root / "muestra.txt"
+        muestra.write_text("ok\n", encoding="utf-8")
+        lote = [(muestra, f"lote/f_{i:04d}.txt") for i in range(1050)]
+        self.enterContext(patch.object(lector, "_iterar_ficheros_legibles", return_value=reales + lote))
 
         abiertos = 0
         orig = lector._es_binario
@@ -709,9 +714,6 @@ class ConversacionTelegramLecturaTests(unittest.TestCase):
         self.root.mkdir()
         self.bin_dir.mkdir()
 
-        for args in (("init", "-q"), ("config", "user.email", "t@t"), ("config", "user.name", "t")):
-            subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True)
-
         (self.root / "task_config.yaml").write_text("project:\n  name: Demo\n  prefix: ADV\n", encoding="utf-8")
         (self.root / "PROJECT.md").write_text("# Política Demo\n", encoding="utf-8")
         (self.root / ".env").write_text("TELEGRAM_BOT_TOKEN=tok-privado-no-filtrar\n", encoding="utf-8")
@@ -730,9 +732,6 @@ class ConversacionTelegramLecturaTests(unittest.TestCase):
             "# Revisión v0.1\nBloqueo: falta credencial de entorno de pruebas en B-ADV-0010.\n",
             encoding="utf-8",
         )
-        subprocess.run(["git", "add", "task_config.yaml", "PROJECT.md", "docs"], cwd=self.root, check=True)
-        subprocess.run(["git", "commit", "-q", "-m", "base"], cwd=self.root, check=True)
-
         script_harness = self.bin_dir / "fake_harness.py"
         script_harness.write_text(HARNESS_SIMULADO_CODIGO, encoding="utf-8")
         self.ejecutables = {
@@ -778,6 +777,14 @@ class ConversacionTelegramLecturaTests(unittest.TestCase):
         return self.enviados[-1]
 
     def test_ca1_y_ca2_lectura_real_cita_ficheros_y_refleja_cambios_posteriores_en_tres_arneses(self):
+        # En esta integración con Git los tres arneses deben ver también las
+        # modificaciones posteriores al commit. Los otros casos usan solo disco.
+        for args in (
+            ("init", "-q"),
+            ("add", "task_config.yaml", "PROJECT.md", "docs"),
+            ("-c", "user.name=Test", "-c", "user.email=t@t", "commit", "-qm", "base"),
+        ):
+            subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True)
         for harness in ("agy", "codex", "claude"):
             with self.subTest(harness=harness):
                 gateway.borrar_sesion(self.root, "12345")

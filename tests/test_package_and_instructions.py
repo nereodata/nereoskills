@@ -16,7 +16,7 @@ from adevv._build import (
     build_wheel,
     inspect_distribution_cleanliness,
 )
-from tests import aislamiento_telegram
+from tests import aislamiento_telegram  # noqa: F401 - bloquea envíos reales al importar
 
 
 class TestPackageAndInstructions(unittest.TestCase):

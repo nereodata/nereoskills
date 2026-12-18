@@ -67,6 +67,7 @@ class TestInstallAndRelease(unittest.TestCase):
     def setUp(self):
         os.environ.pop("ORQUESTAR_PASO", None)
         os.environ.pop("ADEVV_BOOTSTRAPPED", None)
+        self.enterContext(mock.patch("adevv.processes.detectar_procesos_adevv", return_value=[]))
         self.temp_dir = tempfile.TemporaryDirectory()
         self.root = Path(self.temp_dir.name)
         self.adevv_home = self.root / ".adevv"
@@ -80,6 +81,8 @@ class TestInstallAndRelease(unittest.TestCase):
 
         self.origin_dir = self.root / "origin.git"
         self.repo_dir = self.root / "work"
+
+    def preparar_publicacion(self):
         shutil.copytree(self._tpl_origin, self.origin_dir)
         shutil.copytree(self._tpl_work, self.repo_dir)
 
@@ -92,45 +95,19 @@ class TestInstallAndRelease(unittest.TestCase):
 
     def test_ca_f05_03_version_mismatch_fails_with_exact_message(self):
         """CA-M-3 / H-03: Falla si la versión no coincide y no se crea ninguna etiqueta."""
-        with self.assertRaises(ReleaseValidationError) as ctx:
+        self.repo_dir.mkdir()
+        (self.repo_dir / "pyproject.toml").write_text('[project]\nversion = "0.1.0"\n', encoding="utf-8")
+        with mock.patch("adevv.release_tools._ejecutar") as ejecutar, self.assertRaises(ReleaseValidationError) as ctx:
             validar_publicacion(self.repo_dir, "v0.2.0", origin_url=str(self.origin_dir))
-
-        self.assertEqual(
-            str(ctx.exception),
-            "La versión del paquete (0.1.0) no coincide con v0.2.0.",
-        )
-
-        # Comprobar que no se ha creado ninguna etiqueta
-        local_tags = subprocess.run(
-            ["git", "-C", str(self.repo_dir), "tag", "-l"],
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout.splitlines()
-        origin_tags = subprocess.run(
-            ["git", "-C", str(self.origin_dir), "tag", "-l"],
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout.splitlines()
-        self.assertEqual(local_tags, [])
-        self.assertEqual(origin_tags, [])
+        self.assertEqual(str(ctx.exception), "La versión del paquete (0.1.0) no coincide con v0.2.0.")
+        ejecutar.assert_not_called()
 
     def test_h04_obtener_versiones_publicadas_filtro_y_orden_semver(self):
         """H-04 / RF-F03-02: obtener_versiones_publicadas ignora etiquetas ligeras/pre-releases y ordena por semver."""
-        subprocess.run(
-            ["git", "-C", str(self.repo_dir), "tag", "-a", "v0.2.0", "-m", "v0.2.0"], check=True, capture_output=True
-        )
-        subprocess.run(
-            ["git", "-C", str(self.repo_dir), "tag", "-a", "v0.10.0", "-m", "v0.10.0"], check=True, capture_output=True
-        )
-        subprocess.run(["git", "-C", str(self.repo_dir), "tag", "v0.9.0"], check=True, capture_output=True)
-        subprocess.run(
-            ["git", "-C", str(self.repo_dir), "tag", "-a", "v0.3.0-rc1", "-m", "rc"], check=True, capture_output=True
-        )
-        subprocess.run(["git", "-C", str(self.repo_dir), "push", "origin", "--tags"], check=True, capture_output=True)
-
-        versiones = obtener_versiones_publicadas(str(self.origin_dir))
+        etiquetas = ("0.10.0^{}", "0.9.0", "0.3.0-rc1^{}", "0.2.0^{}")
+        salida = "".join(f"abc123\trefs/tags/v{tag}\n" for tag in etiquetas)
+        with mock.patch("adevv.updater.subprocess.run", return_value=subprocess.CompletedProcess([], 0, salida)):
+            versiones = obtener_versiones_publicadas(str(self.origin_dir))
         self.assertIn("0.2.0", versiones)
         self.assertIn("0.10.0", versiones)
         self.assertNotIn("0.9.0", versiones)
@@ -141,19 +118,16 @@ class TestInstallAndRelease(unittest.TestCase):
 
     def test_ca_f05_04_already_published_tag_fails_with_exact_message(self):
         """CA-M-4: Falla si la etiqueta ya existe publicada en el origen remoto."""
-        subprocess.run(
-            ["git", "-C", str(self.repo_dir), "tag", "-a", "v0.1.0", "-m", "Release v0.1.0"],
-            check=True,
-            capture_output=True,
-        )
-        subprocess.run(
-            ["git", "-C", str(self.repo_dir), "push", "origin", "v0.1.0"],
-            check=True,
-            capture_output=True,
-        )
-
-        with self.assertRaises(ReleaseValidationError) as ctx:
+        self.repo_dir.mkdir()
+        (self.repo_dir / "pyproject.toml").write_text('[project]\nversion = "0.1.0"\n', encoding="utf-8")
+        with (
+            mock.patch("adevv.release_tools._ejecutar", return_value="abc123\trefs/tags/v0.1.0^{}\n") as ejecutar,
+            self.assertRaises(ReleaseValidationError) as ctx,
+        ):
             validar_publicacion(self.repo_dir, "v0.1.0", origin_url=str(self.origin_dir))
+        ejecutar.assert_called_once_with(
+            self.repo_dir.resolve(), ["git", "ls-remote", "--tags", str(self.origin_dir)], timeout=5
+        )
 
         self.assertEqual(
             str(ctx.exception),
@@ -162,6 +136,7 @@ class TestInstallAndRelease(unittest.TestCase):
 
     def test_ca_f05_05_publicacion_correcta_y_etiqueta_anotada(self):
         """CA-M-5 / H-01: Publicación completa en release/v0.1, etiqueta anotada en origin y versión publicada."""
+        self.preparar_publicacion()
         # 1. Simular apertura de release/v0.1
         subprocess.run(
             ["git", "-C", str(self.repo_dir), "checkout", "-b", "release/v0.1"],
@@ -239,6 +214,7 @@ class TestInstallAndRelease(unittest.TestCase):
         """CA-F01-01 / RF-F01-01 / RF-F01-03: Primera instalación actualiza a la última versión publicada y sincroniza destinos detectados."""
         from adevv.cli import main_cli
 
+        self.preparar_publicacion()
         # 1. Configurar origen remoto con v0.1.0 y v0.1.1
         # Ya tenemos el commit inicial. Etiquetar v0.1.0
         subprocess.run(["git", "-C", str(self.repo_dir), "tag", "-a", "v0.1.0", "-m", "v0.1.0"], check=True)

@@ -3,27 +3,25 @@
 import datetime
 import importlib.util
 import io
-import json
 import os
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import MagicMock, patch
 
 from adevv.cli import _resincronizar_desfasados_al_arrancar, main_cli
 from adevv.sync import sincronizar_destinos
 from adevv.store import (
     get_active_info,
-    get_adevv_home,
     get_config,
     get_sync_registry,
     get_update_state,
     set_active_info,
     set_config,
     set_update_state,
-    write_json_atomic,
 )
 from adevv.updater import (
     ResultadoActualizacion,
@@ -35,7 +33,7 @@ from adevv.updater import (
     mensaje_actualizacion,
     limpiar_versiones_antiguas,
 )
-from tests import aislamiento_telegram
+from tests import aislamiento_telegram  # noqa: F401 - bloquea envíos reales al importar
 
 
 class TestUpdaterUnit(unittest.TestCase):
@@ -54,6 +52,8 @@ class TestUpdaterUnit(unittest.TestCase):
         os.environ["CODEX_HOME"] = str(self.codex_home)
         os.environ["AGY_HOME"] = str(self.agy_home)
 
+        # El aviso consulta también los gateways aunque la lista de bucles sea vacía.
+        self.enterContext(patch("adevv.processes.detectar_procesos_adevv", return_value=[]))
         self.patch_bucles = patch("adevv.processes.hay_bucles_en_marcha", return_value=[])
         self.mock_bucles = self.patch_bucles.start()
 
@@ -431,36 +431,37 @@ class TestUpdaterIntegrationAndCli(unittest.TestCase):
         self.assertFalse((v_dir / "docs").exists())
         self.assertFalse((v_dir / "tests").exists())
 
+    def instalar_desde_tar(self, version, archivos):
+        """Simula el transporte de Git, conservando la extracción y la activación reales."""
+        datos = io.BytesIO()
+        with tarfile.open(fileobj=datos, mode="w") as tar:
+            for nombre, contenido in archivos.items():
+                bloque = contenido.encode()
+                entrada = tarfile.TarInfo(nombre)
+                entrada.size = len(bloque)
+                tar.addfile(entrada, io.BytesIO(bloque))
+        origen = self.adevv_home.parent
+        with patch("adevv.updater.subprocess.run", return_value=subprocess.CompletedProcess([], 0, datos.getvalue())) as run:
+            resultado = instalar_version_publicada(version, origin_url=str(origen))
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0], ["git", "archive", "--format=tar", f"v{version}"])
+        return resultado
+
     def test_instalar_version_publicada_exito_y_limpieza(self):
         # Crear versión vieja 0.0.9 para comprobar su limpieza
         v009_dir = self.adevv_home / "versions" / "0.0.9"
         v009_dir.mkdir(parents=True, exist_ok=True)
 
-        # Simular repositorio git local con etiqueta v0.2.0 anotada
-        repo_dir = Path(self.temp_dir.name) / "remote_repo"
-        repo_dir.mkdir()
-        subprocess.run(["git", "init"], cwd=str(repo_dir), check=True, capture_output=True)
-        subprocess.run(["git", "config", "user.name", "Test"], cwd=str(repo_dir), check=True)
-        subprocess.run(["git", "config", "user.email", "test@test.com"], cwd=str(repo_dir), check=True)
-
-        (repo_dir / "pyproject.toml").write_text('[project]\nname = "adevv"\nversion = "0.2.0"\n', encoding="utf-8")
-        (repo_dir / "adevv").mkdir()
-        (repo_dir / "adevv" / "__init__.py").write_text('__version__ = "0.2.0"\n', encoding="utf-8")
-        (repo_dir / "skills").mkdir()
-        (repo_dir / "skills" / "demo").mkdir()
-        (repo_dir / "skills" / "demo" / "SKILL.md").write_text("# Demo\n", encoding="utf-8")
-
-        subprocess.run(["git", "add", "."], cwd=str(repo_dir), check=True)
-        subprocess.run(["git", "commit", "-m", "v0.2.0"], cwd=str(repo_dir), check=True)
-        subprocess.run(["git", "tag", "-a", "v0.2.0", "-m", "Release v0.2.0"], cwd=str(repo_dir), check=True)
+        archivos = {
+            "pyproject.toml": '[project]\nname = "adevv"\nversion = "0.2.0"\n',
+            "adevv/__init__.py": '__version__ = "0.2.0"\n',
+            "skills/demo/SKILL.md": "# Demo\n",
+        }
 
         # Simular que un proceso gateway está usando la versión 0.1.0 (para verificar que NO se borra)
         proc_gw = [{"pid": 7777, "tipo": "gateway", "cwd": "C:\\SW\\Adevv", "cmd": f'python "{self.v010_dir}\\gateway.py"'}]
         with patch("adevv.updater.detectar_procesos_adevv", return_value=proc_gw):
-            ok, causa, desfasados = instalar_version_publicada(
-                target_version="0.2.0",
-                origin_url=str(repo_dir),
-            )
+            ok, causa, _ = self.instalar_desde_tar("0.2.0", archivos)
             self.assertTrue(ok)
             self.assertEqual(causa, "OK")
 
@@ -524,8 +525,9 @@ class TestUpdaterIntegrationAndCli(unittest.TestCase):
 
     def test_version_existente_no_se_reemplaza_al_volver_atras(self):
         """La vuelta atrás no reemplaza una carpeta que un proceso puede estar leyendo."""
-        self.preparar_instalacion_con_bucle()
         existente = self.adevv_home / "versions/0.6.1"
+        existente.mkdir()
+        (existente / "pyproject.toml").write_text('[project]\nversion = "0.6.1"\n', encoding="utf-8")
         marcador = existente / "archivo_en_uso"
         marcador.write_text("intacto", encoding="utf-8")
         set_active_info({"version": "0.7.0", "origen": "publicada"})
@@ -656,21 +658,8 @@ class TestUpdaterIntegrationAndCli(unittest.TestCase):
         self.assertEqual(Path(lanzar.call_args.args[0][2]).resolve(), scripts["1.2.0.dev20261112+7b6f133"].resolve())
 
     def test_instalar_version_falla_si_paquete_no_coincide(self):
-        # Repositorio donde la etiqueta es v0.3.0 pero el paquete dice 0.2.9
-        repo_dir = Path(self.temp_dir.name) / "bad_repo"
-        repo_dir.mkdir()
-        subprocess.run(["git", "init"], cwd=str(repo_dir), check=True, capture_output=True)
-        subprocess.run(["git", "config", "user.name", "Test"], cwd=str(repo_dir), check=True)
-        subprocess.run(["git", "config", "user.email", "test@test.com"], cwd=str(repo_dir), check=True)
-
-        (repo_dir / "pyproject.toml").write_text('[project]\nname = "adevv"\nversion = "0.2.9"\n', encoding="utf-8")
-        subprocess.run(["git", "add", "."], cwd=str(repo_dir), check=True)
-        subprocess.run(["git", "commit", "-m", "mismatch"], cwd=str(repo_dir), check=True)
-        subprocess.run(["git", "tag", "-a", "v0.3.0", "-m", "Release v0.3.0"], cwd=str(repo_dir), check=True)
-
-        ok, causa, _ = instalar_version_publicada(
-            target_version="0.3.0",
-            origin_url=str(repo_dir),
+        ok, causa, _ = self.instalar_desde_tar(
+            "0.3.0", {"pyproject.toml": '[project]\nname = "adevv"\nversion = "0.2.9"\n'}
         )
         self.assertFalse(ok)
         self.assertIn("la versión instalada no es 0.3.0", causa)
@@ -829,7 +818,8 @@ class TestUpdaterIntegrationAndCli(unittest.TestCase):
             self.assertFalse(get_config()["auto_update"])
 
         # 24 horas después una orden adevv no consulta la red
-        ahora_24h = datetime.datetime.now() + datetime.timedelta(hours=24)
+        anterior = datetime.datetime.now() - datetime.timedelta(hours=25)
+        set_update_state({**get_update_state(), "last_checked_at": anterior.isoformat()})
         with patch("adevv.updater.consultar_versiones_publicadas") as mock_query, \
              patch("adevv.cli._despachar_script", return_value=0):
             main_cli(["orquestar", "--estado"])

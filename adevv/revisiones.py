@@ -461,10 +461,13 @@ def verificar_restriccion_release(root: Path, actor: str, accion: str, cfg: dict
         raise ValueError(f"El actor '{actor}' no está autorizado para '{accion}'.")
 
 
-def ejecutar_preflight_worktree(root: Path, worktree: Path, command: str, ejecutar_fn, timeout: float = 600) -> None:
+def ejecutar_preflight_worktree(
+    root: Path, worktree: Path, command: str, ejecutar_fn, timeout: float = 600, *, guardar_evidencia: bool = True
+) -> None:
     """Ejecuta un comando de preflight salvo que su huella de producto ya esté acreditada en verde."""
     huella = huella_producto(worktree)
     if evidencia_vigente(root, huella, command):
         return
     ejecutar_fn(worktree, command, shell=True, timeout=timeout)
-    registrar_evidencia(root, huella, command, 0)
+    if guardar_evidencia:
+        registrar_evidencia(root, huella, command, 0)

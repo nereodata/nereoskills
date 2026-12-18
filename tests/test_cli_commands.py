@@ -163,6 +163,7 @@ class TestCliCommands(unittest.TestCase):
         os.environ["CLAUDE_HOME"] = str(self.claude_home)
         os.environ["CODEX_HOME"] = str(self.codex_home)
         os.environ["AGY_HOME"] = str(self.agy_home)
+        self.enterContext(patch("adevv.processes.detectar_procesos_adevv", return_value=[]))
         set_config({"auto_update": False})
 
     def tearDown(self):
@@ -172,9 +173,10 @@ class TestCliCommands(unittest.TestCase):
         os.environ.pop("AGY_HOME", None)
         self.temp_dir.cleanup()
 
-    def _init_dummy_project(self, folder: Path, prefix="PRJ", version="v0.1.0"):
+    def _init_dummy_project(self, folder: Path, prefix="PRJ", version="v0.1.0", *, con_git=True):
         if prefix == "PRJ" and version == "v0.1.0":
-            shutil.copytree(self._tpl_proj, folder, dirs_exist_ok=True)
+            ignorar = None if con_git else shutil.ignore_patterns(".git")
+            shutil.copytree(self._tpl_proj, folder, dirs_exist_ok=True, ignore=ignorar)
             return
         self._build_dummy_project(folder, prefix=prefix, version=version)
 
@@ -235,13 +237,23 @@ class TestCliCommands(unittest.TestCase):
         self.assertIn("[orquestar]", out_adevv)
 
     def test_ca_f02_02_adevv_orquestar_fondo(self):
-        """CA-M-1 / @CA-F02-02: adevv orquestar --fondo desacoplado, orquestar.pid vivo a 5s, sin errores de args."""
+        """CA-M-1 / @CA-F02-02: --fondo desacoplado, con PID vivo y suite iniciada sin errores de argumentos."""
         project = self.root / "proj_fondo"
         project.mkdir()
         self._init_dummy_project(project)
 
         dummy_harness = project / "dummy_harness.py"
-        dummy_harness.write_text("import time\ntime.sleep(10)\n", encoding="utf-8")
+        iniciada = self.root / "suite-iniciada"
+        terminar = self.root / "suite-terminar"
+        dummy_harness.write_text(
+            "from pathlib import Path\n"
+            "import time\n"
+            "Path('../suite-iniciada').touch()\n"
+            "limite = time.monotonic() + 15\n"
+            "while not Path('../suite-terminar').exists() and time.monotonic() < limite:\n"
+            "    time.sleep(0.02)\n",
+            encoding="utf-8",
+        )
         # Mantener vivo el proceso en la suite de cierre, sin invocar un proveedor.
         subprocess.run(["git", "switch", "-qc", "release/v0.1"], cwd=project, check=True)
         for ruta, contenido in (
@@ -281,18 +293,26 @@ class TestCliCommands(unittest.TestCase):
             limite = time.monotonic() + 5.0
             while time.monotonic() < limite and not (pid_file.exists() and log_file.exists()):
                 time.sleep(0.1)
-            time.sleep(0.3)
             self.assertTrue(pid_file.exists(), "orquestar.pid no existe")
             child_pid = int(pid_file.read_text(encoding="utf-8").strip())
+            while time.monotonic() < limite and not iniciada.exists():
+                time.sleep(0.05)
             self.assertTrue(_pid_is_alive(child_pid), f"El proceso en segundo plano (PID {child_pid}) no sigue vivo")
 
             self.assertTrue(log_file.exists(), "orquestar.log no existe")
             log_content = log_file.read_text(encoding="utf-8", errors="replace")
             self.assertNotIn("unrecognized arguments", log_content)
             self.assertNotIn("invalid choice: 'orquestar'", log_content)
+            self.assertTrue(iniciada.exists(), log_content)
         finally:
+            terminar.touch()
             if child_pid:
-                _kill_pid_tree(child_pid)
+                limite = time.monotonic() + 5
+                while _pid_is_alive(child_pid) and time.monotonic() < limite:
+                    time.sleep(0.05)
+                if _pid_is_alive(child_pid):
+                    _kill_pid_tree(child_pid)
+                    self.fail("El bucle no terminó al finalizar la suite temporal")
             if pid_file.exists():
                 try:
                     pid_file.unlink()
@@ -368,7 +388,7 @@ class TestCliCommands(unittest.TestCase):
         for elem_rel, is_dir in casos_elementos:
             proj = self.root / f"proj_shadow_{elem_rel.replace('/', '_').replace('.', '')}"
             proj.mkdir()
-            self._init_dummy_project(proj)
+            self._init_dummy_project(proj, con_git=False)
 
             elem_path = proj / elem_rel
             if is_dir:
@@ -399,7 +419,7 @@ class TestCliCommands(unittest.TestCase):
         # Caso .gitmodules con entrada .agents
         proj_gm = self.root / "proj_gm"
         proj_gm.mkdir()
-        self._init_dummy_project(proj_gm)
+        self._init_dummy_project(proj_gm, con_git=False)
         (proj_gm / ".gitmodules").write_text('[submodule ".agents"]\n\tpath = .agents\n', encoding="utf-8")
 
         code_gm, out_gm, err_gm = self._ejecutar_cli(["orquestar"], proj_gm)

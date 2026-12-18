@@ -4,6 +4,22 @@ Todos los cambios relevantes de este proyecto se documentan en este archivo.
 
 ## [Sin publicar]
 
+## [1.4.0] - 2026-12-18
+
+### Añadido
+
+- **T-ADV-0046**. Antes del cierre, Hades revisa también las guías afectadas que quedaron fuera del cambio. El motor registra las correcciones en la misma versión y exige un informe vigente para publicar.
+- **T-ADV-0047**. Adevv comprueba el cierre de la versión anterior al abrir otra. La publicación integra y valida los cambios desde la carpeta principal y conserva las ediciones si falla la comprobación.
+
+### Corregido
+
+- **B-ADV-0061**. En Windows, el revisor aislado puede leer el parche documental y entregar su informe en una carpeta temporal con los permisos heredados del proyecto.
+
+### Pruebas
+
+- **B-ADV-0038**. Dos regresiones en Linux comprueban que el lanzador termina también a los descendientes al agotarse el plazo o la espera posterior al resultado JSON.
+- **T-ADV-0043**. Las pruebas reutilizan historiales Git aislados y evitan consultas al equipo y a remotos externos. Se mantienen integraciones reales para comprobar la publicación y la recuperación ante fallos.
+
 ## [1.3.13] - 2026-12-17
 
 ### Corregido

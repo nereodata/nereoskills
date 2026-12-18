@@ -1,6 +1,5 @@
 """Parser y emisor ligero de YAML con fallback a stdlib si PyYAML no esta instalado."""
 
-import re
 from pathlib import Path
 from typing import Any, Dict, List, Union
 
