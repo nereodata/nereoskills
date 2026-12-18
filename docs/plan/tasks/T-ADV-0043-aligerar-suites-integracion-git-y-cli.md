@@ -39,3 +39,23 @@ consultas Git externas. Quedaron 13 consultas ls-remote de integración local.
 Ruff check pasa. La ejecución secuencial con el Git nativo de Windows tardó
 76,474 s. De 213 casos, 211 pasaron en Windows y los dos exclusivos de POSIX
 se verificaron en Linux según B-ADV-0038. El objetivo de 15 s sigue abierto.
+
+## Ensayo de la batería completa en paralelo
+
+`python -m tests.suite` descubre los mismos casos que `unittest discover -s tests`
+y reparte sus identificadores entre un máximo de diez procesos. Verifica los
+identificadores al distribuirlos y al cargarlos, comprueba los recuentos e
+informa de las omisiones. Los módulos nuevos entran automáticamente. Se
+limita el transporte de Git a archivos locales en el proceso de pruebas.
+
+En este Windows con 16 procesadores lógicos, tres ejecuciones consecutivas
+cronometradas desde PowerShell, incluido el arranque de Python, tardaron
+13,12 s, 13,11 s y 13,42 s. En cada una se descubrieron los 213 casos,
+pasaron 211 y se omitieron los dos de POSIX. Se verificó aparte que una
+aserción fallida, un error de importación y una colección vacía producen
+salida distinta de cero.
+
+El ensayo conserva las integraciones con Git de revisión documental,
+recuperación de una suite fallida y registro de deuda tras un rechazo. Esas
+tres pruebas tardaron juntas 20,3 s en la medición secuencial. El tiempo
+paralelo se registra por separado del criterio secuencial original.
