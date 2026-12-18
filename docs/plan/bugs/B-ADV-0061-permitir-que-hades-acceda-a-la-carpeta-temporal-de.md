@@ -24,7 +24,7 @@ Python 3.12.10 crea TemporaryDirectory con permisos privados. En la misma carpet
 
 - [x] El directorio de intercambio de cada invocación hereda los permisos del proyecto en Windows, conserva la privacidad en POSIX y se limpia al salir también ante un error.
 - [x] Mantener el aislamiento del arnés y todas las verificaciones de autoría, referencia, huella y contenido. Un informe ausente sigue bloqueando el cierre.
-- [ ] Añadir una regresión y repetir el recorrido documental con el arnés de revisión real antes de publicar.
+- [x] Añadir una regresión y repetir el recorrido documental con el arnés de revisión real antes de publicar.
 
 ## Corrección y verificación
 
@@ -37,3 +37,9 @@ aisladas y la limpieza tras una excepción. Pasaron la regresión, limpieza,
 formato de los dos módulos y lint. La primera batería con el caso nuevo
 pasó con 214 casos en 18,25 s, incluidas dos omisiones POSIX. La comprobación
 con el arnés real se acredita en la revisión documental obligatoria de 1.4.
+
+La repetición con Hades y el arnés de reserva Codex leyó el parche y los
+dos documentos candidatos. El motor validó y registró el [dictamen sin
+correcciones](../../review/versions/v1.4-documentacion.json) en `e599f39`.
+La verificación de cierre pasó con 214 casos en 14,19 s según el ejecutor
+y dos omisiones POSIX. Hades aprobó la revisión transversal en `0528d09`.
