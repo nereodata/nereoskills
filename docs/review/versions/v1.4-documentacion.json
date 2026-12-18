@@ -1,8 +1,8 @@
 {
   "version": "v1.4",
   "base": "0391f4b1cca4149389e935faf387331a828d59d3",
-  "huella": "6cfd3248ce65b05c98a4266e1023ccc4fb16f30b8e5c1470045de1e5077f4503",
-  "alcance": "Revisado el impacto documental del parche de v1.4 frente a PROJECT.md y al comportamiento implementado: revisión de manuales y guías aunque no aparezcan en el diff, registro y reapertura de correcciones en la misma versión, vigencia del dictamen por huella del producto y bloqueo de publicación; apertura desde main tras integrar y etiquetar la versión anterior; publicación desde la carpeta principal con validación del árbol integrado y conservación de ediciones ante fallos; ejecución de la colección de pruebas con python -m tests.suite. Leídos íntegramente README.md y docs/orquestacion.md, incluidas las secciones sin cambios. Contrastados también el intercambio temporal del revisor en Windows y las regresiones POSIX, que no introducen nuevas instrucciones de uso. La documentación candidata refleja el comportamiento vigente y no requiere correcciones.",
+  "huella": "9c6d2d5c6412376bfd72fc0993955ff99746d2dd6d7f17dd56db5c04a8693a30",
+  "alcance": "Revisión del impacto documental de v1.4 a partir de cambios.patch y PROJECT.md, contrastada con la implementación de la revisión documental, la apertura y publicación de versiones, el ejecutor tests.suite y las instrucciones de release, start-version y orquestar. Se leyeron íntegramente README.md y docs/orquestacion.md, incluidos apartados no modificados. Ambos documentos recogen la revisión de guías fuera del diff, las correcciones en la misma versión, el requisito de dictamen vigente vinculado a la huella del producto, el cierre previo de la versión anterior y el trabajo desde la carpeta principal. La guía describe correctamente el nuevo comando de validación y su alternativa en serie. La estrategia de ramas y las instrucciones de publicación consultadas también reflejan la integración en la carpeta principal y la conservación de ediciones ante fallos. No se detectaron instrucciones de uso desactualizadas por los cambios de v1.4 que requieran corrección.",
   "revisados": [
     "README.md",
     "docs/orquestacion.md"
