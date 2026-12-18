@@ -15,7 +15,7 @@ levels:
   components: []
 
 validation:
-  command: python -m unittest discover -s tests
+  command: python -m tests.suite
 
 release:
   manifests:

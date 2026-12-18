@@ -2,6 +2,16 @@
 
 Vista general del motor ligero de orquestación (`skills/orquestar/orquestar.py`).
 
+## Validación del repositorio de Adevv
+
+En la raíz de Adevv, ejecuta `python -m tests.suite` para comprobar el proyecto.
+El comando descubre la colección de `unittest` y la reparte entre un máximo de
+catorce procesos. Muestra las omisiones por plataforma y devuelve un código de error
+si falla una prueba o si la colección está vacía o incompleta. Para investigar
+un fallo de orden o de aislamiento, reproduce la colección en serie con
+`python -m unittest discover -s tests`. Cada proyecto consumidor conserva su
+propio comando en `validation.command`.
+
 ## 1. Principios del motor
 
 1. **Estado puro desde disco (`estado`)**: deduce el siguiente paso inspeccionando `docs/requirements/`, el backlog en `docs/plan/`, la rama `release/vX.Y` (o `hotfix/vX.Y.Z`) y los informes en `docs/review/`.

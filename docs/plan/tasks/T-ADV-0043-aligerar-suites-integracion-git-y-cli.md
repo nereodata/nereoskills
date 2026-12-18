@@ -5,7 +5,7 @@ type: infra
 weight: 90
 dificultad: media
 version: "v1.4.0"
-status: in_progress
+status: completed
 depende_de: []
 created_at: 2026-11-14
 updated_at: 2026-12-18
@@ -19,7 +19,7 @@ Tras reducir el motor en `T-ADV-0042` (`test_orquestar.py` en `1.0s`, batería t
 ## 📋 Criterios de Aceptación (Nivel Máster)
 - [x] **CA-M-1 (Integración acotada a humo real):** `test_updater.py`, `test_revision_release.py`, `test_install_and_release.py`, `test_cli_commands.py` y `test_conversacion_telegram_lectura.py` conservan 1-2 pruebas reales de integración (`git archive`/`push`/`--fondo`/wrapper CLI) por capacidad crítica y trasladan las permutaciones de mensajes, errores y tablas de decisión a pruebas unitarias sin subprocesos redundantes.
 - [x] **CA-M-2 (Cero llamadas accidentales a WMI/red en tests):** Ninguna prueba invoca `Get-CimInstance Win32_Process` ni `git ls-remote` remoto salvo las pruebas unitarias específicas de `test_processes.py` (simuladas).
-- [ ] **CA-M-3 (Tiempo objetivo en Windows):** La ejecución completa `python -m unittest discover -s tests` pasa al 100% en verde en `<= 15s` en Windows manteniendo `ruff check` limpio.
+- [x] **CA-M-3 (Tiempo objetivo en Windows):** La ejecución completa `python -m tests.suite` pasa al 100% en verde en `<= 15s` en Windows manteniendo `ruff check` limpio.
 
 ## Medición del 18 de diciembre de 2026
 
@@ -40,7 +40,7 @@ Ruff check pasa. La ejecución secuencial con el Git nativo de Windows tardó
 76,474 s. De 213 casos, 211 pasaron en Windows y los dos exclusivos de POSIX
 se verificaron en Linux según B-ADV-0038. El objetivo de 15 s sigue abierto.
 
-## Ensayo de la batería completa en paralelo
+## Ensayo inicial de la batería completa en paralelo
 
 `python -m tests.suite` descubre los mismos casos que `unittest discover -s tests`
 y reparte sus identificadores entre un máximo de diez procesos. Verifica los
@@ -65,3 +65,28 @@ una aserción explícita para comprobar que las seis reparaciones y el reinicio
 solo solicitan un identificador de bug. Pasaron la prueba focalizada, la de
 limpieza y una nueva ejecución completa en paralelo en 14,98 s incluyendo
 el arranque. El margen depende de la carga del equipo.
+
+## Decisión de aceptación del 18 de diciembre de 2026
+
+Iván autorizó medir CA-M-3 con `python -m tests.suite` manteniendo el límite
+de 15 s en Windows y la colección completa. Sustituye en ese criterio a
+`python -m unittest discover -s tests`, que sigue disponible como contraste
+secuencial. En un ensayo posterior el reparto inicial tardó 15,08 s con el
+arranque incluido. Se redistribuyeron los módulos más costosos para separar
+las dos recuperaciones de mayor duración.
+
+## Resultado de cierre
+
+Con diez procesos se observaron también tiempos de 16,64 a 18,58 s.
+Con catorce se midió un máximo de 15,06 s en el primer reparto. El reparto
+final separa los cinco casos de revisión documental y adelanta el inicio de
+las integraciones de instalación y conversación. Limita la concurrencia a
+catorce procesos o al número de procesadores lógicos, si es menor.
+
+En este Windows con 16 procesadores lógicos, las tres pasadas consecutivas
+de `python -m tests.suite` con el reparto definitivo tardaron **12,59 s,
+12,26 s y 12,64 s**. Se midió desde PowerShell con Stopwatch desde antes
+de iniciar Python hasta su salida. Las tres devolvieron código 0, con 213
+casos descubiertos, 211 correctos y dos omisiones de plataforma verificadas
+en Linux en B-ADV-0038. Pasaron `ruff check`, el formato del ejecutor y la
+prueba de limpieza. La duración puede variar según la carga y el equipo.
