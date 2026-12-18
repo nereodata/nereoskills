@@ -59,3 +59,9 @@ El ensayo conserva las integraciones con Git de revisión documental,
 recuperación de una suite fallida y registro de deuda tras un rechazo. Esas
 tres pruebas tardaron juntas 20,3 s en la medición secuencial. El tiempo
 paralelo se registra por separado del criterio secuencial original.
+
+En una repetición del comando secuencial se midieron 75,656 s. Se añadió
+una aserción explícita para comprobar que las seis reparaciones y el reinicio
+solo solicitan un identificador de bug. Pasaron la prueba focalizada, la de
+limpieza y una nueva ejecución completa en paralelo en 14,98 s incluyendo
+el arranque. El margen depende de la carga del equipo.

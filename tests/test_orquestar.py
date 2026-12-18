@@ -478,7 +478,7 @@ class OrquestadorLigeroTests(unittest.TestCase):
                 ruta.write_bytes(contenido)
             return "commit-simulado"
 
-        self.enterContext(patch.object(altas, "_siguiente", return_value="B-DEM-0001"))
+        asignar_id = self.enterContext(patch.object(altas, "_siguiente", return_value="B-DEM-0001"))
         self.enterContext(patch.object(altas, "_guardar", side_effect=guardar))
         self.enterContext(patch.object(motor.altas_backlog, "operacion", return_value=nullcontext(altas)))
         self.enterContext(patch.object(motor, "git", return_value=rama))
@@ -514,6 +514,7 @@ class OrquestadorLigeroTests(unittest.TestCase):
             self.assertEqual(motor.frontmatter(ficha)["suite_intentos"], 1)
             self.assertEqual(motor.bucle(self.root, test_cmd=comando, espera_max=0), 1)
 
+        asignar_id.assert_called_once()
         self.assertEqual(dificultades, ["media"] * 3 + ["dificil"] * 3)
         self.assertEqual(revisiones, list(range(1, 7)))
         _, bugs_dir = motor.backlog_dirs(self.root)
