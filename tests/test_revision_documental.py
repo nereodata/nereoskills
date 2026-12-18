@@ -1,6 +1,7 @@
 """Revisión previa, reapertura del cierre y publicación desde la carpeta principal."""
 
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -11,6 +12,27 @@ from unittest.mock import patch
 
 from adevv import release_tools, revision_documental
 from tests.test_orquestar import motor
+
+
+class IntercambioHadesTests(unittest.TestCase):
+    def test_intercambio_aislado_hereda_permisos_en_windows_y_se_limpia_tras_error(self):
+        padre = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        crear = os.mkdir
+        modos = {}
+
+        def registrar(ruta, mode=0o777, **kwargs):
+            modos[Path(ruta)] = mode
+            return crear(ruta, mode, **kwargs)
+
+        with patch.object(os, "mkdir", side_effect=registrar), self.assertRaisesRegex(RuntimeError, "fallo del arnés"):
+            with motor._directorio_revision(padre) as primera, motor._directorio_revision(padre) as segunda:
+                self.assertNotEqual(primera, segunda)
+                self.assertEqual(primera.parent, padre)
+                self.assertEqual(modos[primera], 0o777 if os.name == "nt" else 0o700)
+                (primera / "cambios.patch").write_text("parche", encoding="utf-8")
+                (segunda / "documentacion.json").write_text("{}", encoding="utf-8")
+                raise RuntimeError("fallo del arnés")
+        self.assertEqual(list(padre.iterdir()), [])
 
 
 class RevisionDocumentalTests(unittest.TestCase):

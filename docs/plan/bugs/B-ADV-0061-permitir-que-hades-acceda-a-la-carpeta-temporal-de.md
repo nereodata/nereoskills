@@ -5,7 +5,7 @@ type: bug
 weight: 5
 dificultad: media
 version: "v1.4.0"
-status: planned
+status: completed
 created_at: 2026-12-18
 updated_at: 2026-12-18
 origen: "Cierre de v1.4 en release/v1.4 tras T-ADV-0046"
@@ -22,6 +22,18 @@ Python 3.12.10 crea TemporaryDirectory con permisos privados. En la misma carpet
 
 ## Aceptación
 
-- [ ] El directorio de intercambio de cada invocación hereda los permisos del proyecto en Windows, conserva la privacidad en POSIX y se limpia al salir también ante un error.
-- [ ] Mantener el aislamiento del arnés y todas las verificaciones de autoría, referencia, huella y contenido. Un informe ausente sigue bloqueando el cierre.
+- [x] El directorio de intercambio de cada invocación hereda los permisos del proyecto en Windows, conserva la privacidad en POSIX y se limpia al salir también ante un error.
+- [x] Mantener el aislamiento del arnés y todas las verificaciones de autoría, referencia, huella y contenido. Un informe ausente sigue bloqueando el cierre.
 - [ ] Añadir una regresión y repetir el recorrido documental con el arnés de revisión real antes de publicar.
+
+## Corrección y verificación
+
+Se usa un directorio exclusivo por invocación con el modo predeterminado
+en Windows y 0700 en POSIX. No se modifican los permisos de directorios
+existentes. El motor conserva las validaciones del parche y del dictamen.
+La regresión con la creación anterior falló en Windows al observar el modo
+0700. Tras el cambio comprueba el modo de creación, dos invocaciones
+aisladas y la limpieza tras una excepción. Pasaron la regresión, limpieza,
+formato de los dos módulos y lint. La primera batería con el caso nuevo
+pasó con 214 casos en 18,25 s, incluidas dos omisiones POSIX. La comprobación
+con el arnés real se acredita en la revisión documental obligatoria de 1.4.

@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1374,6 +1375,19 @@ def _registrar_correcciones_documentales(revision, correcciones):
     print(f"[orquestar] Correcciones documentales pendientes en {version}: {', '.join(pendientes)}.", flush=True)
 
 
+@contextlib.contextmanager
+def _directorio_revision(padre):
+    """Comparte el intercambio con el revisor sin cambiar permisos del proyecto."""
+    # En Windows, TemporaryDirectory usa 0700 y excluye al usuario del sandbox.
+    # mkdir con el modo predeterminado hereda la ACL de la carpeta de trabajo.
+    ruta = padre / f".adevv-revision-{uuid.uuid4().hex}"
+    ruta.mkdir(mode=0o777 if os.name == "nt" else 0o700)
+    try:
+        yield ruta
+    finally:
+        shutil.rmtree(ruta)
+
+
 def _revisar_documentacion(root, version, rama, reintentos):
     revision = revision_documental.consultar(root, version)
     if revision is None:
@@ -1388,9 +1402,9 @@ def _revisar_documentacion(root, version, rama, reintentos):
     temporales = root / ".adevv-documentacion"
     entrega.comprobar_ruta(root, temporales / "cambios.patch")
     temporales.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=temporales) as temporal:
-        entrada = Path(temporal) / "cambios.patch"
-        informe = Path(temporal) / "documentacion.json"
+    with _directorio_revision(temporales) as temporal:
+        entrada = temporal / "cambios.patch"
+        informe = temporal / "documentacion.json"
         entrada.write_text(revision.resumen_cambios(), encoding="utf-8")
         instrucciones = (
             f"Revisa el impacto documental de {version} a partir de `{entrada.relative_to(root).as_posix()}`. "
@@ -1469,8 +1483,8 @@ def _ejecutar_revision_directa(
     with contextlib.ExitStack() as pila:
         destino_nuevo = destino
         if requiere_dictamen_nuevo:
-            temporal = pila.enter_context(tempfile.TemporaryDirectory(prefix=".adevv-revision-", dir=destino.parent))
-            destino_nuevo = Path(temporal) / destino.name
+            temporal = pila.enter_context(_directorio_revision(destino.parent))
+            destino_nuevo = temporal / destino.name
         mandato = construir_prompt_agente(
             root,
             "hades",
