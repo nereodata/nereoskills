@@ -168,6 +168,10 @@ Para migrar el propio repositorio fuente de Adevv (que utiliza una junction `.ag
 
 ### Orquestación ligera y calidad
 
+Abre y cierra las versiones desde la carpeta principal. Antes de abrir otra versión, comprueba que la anterior esté integrada en `main` y tenga su etiqueta anotada. Reserva los worktrees para desarrollo paralelo solicitado expresamente.
+
+Antes de publicar, el motor revisa también los manuales y tutoriales afectados que no se han editado. Registra las correcciones en la versión en curso y repite la revisión. La [guía de orquestación](docs/orquestacion.md) explica cómo se verifica la vigencia del informe.
+
 - **Política ágil por defecto**: el motor inyecta `PROJECT.md` (o `POLITICA_BASE` si no existe) y ejecuta comprobaciones deterministas rápidas tras cada paso (`git status` limpio y `ruff` en los `.py` modificados).
 - **Revisiones directas sin secretarios**: `revisar-plataforma`, `revisar-tarea` (exigida en superficies críticas o cuando existe informe rechazado) y `revisar-version` invocan directamente a Hades desde Python y registran el commit sin intermediarios.
 - **Caché de verificación por huella de producto**: `adevv orquestar --verificar "<cmd>"` y la suite de cierre de versión reutilizan la evidencia en verde mientras no cambien ficheros fuera de `docs/plan/` y `docs/review/`.
