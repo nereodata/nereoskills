@@ -4,17 +4,19 @@ title: "Visor gráfico: chat para gestionar los proyectos sin pasar por los arne
 type: funcional
 weight: 120
 dificultad: dificil
-version: "v1.4.0"
+version: "v1.6.0"
 status: planned
 depende_de: ["T-ADV-0027", "T-ADV-0026"]
 origen: "Petición del usuario: chat en el visor desde el que gestionar los proyectos sin hablar desde Claude, Codex o Gemini (movido a v1.4 para dedicar v1.3 a adelgazar el motor)"
 created_at: 2026-10-26
-updated_at: 2026-11-14
+updated_at: 2026-12-18
 ---
 
 # T-ADV-0029: Visor gráfico: chat para gestionar los proyectos sin pasar por los arneses
 
 ## 🎯 Objetivo de Negocio
+El [acuerdo de alcance de 1.4](../versions/v1.4.md) traslada el chat a 1.6 junto con T-ADV-0027. Las órdenes con efectos aplicarán los controles comunes de 1.5.
+
 Gestionar los proyectos desde el visor con un chat propio, sin abrir la interfaz de Claude Code, Codex o Antigravity: preguntar cómo va algo, registrar tareas o bugs, lanzar o parar bucles y cerrar versiones, con el mismo modelo y reservas que la conversación de Telegram.
 
 ## 📋 Criterios de Aceptación (Nivel Máster)
