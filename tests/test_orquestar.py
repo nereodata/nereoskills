@@ -1,5 +1,6 @@
 """Pruebas rápidas y completas del núcleo ligero de orquestación (v1.3)."""
 
+from contextlib import nullcontext
 import importlib.util
 import io
 import json
@@ -466,7 +467,28 @@ class OrquestadorLigeroTests(unittest.TestCase):
         self.escribir("docs/review/versions/v0.1-arquitectura.md", "**Veredicto:** APROBADO\n")
         self.escribir("suite.py", "print('fallo persistente')\nraise SystemExit(4)\n")
         self.escribir("orchestration.json", '{"execution": {"critical_paths": ["app.py"]}}\n')
-        self.iniciar_git("release/v0.1")
+        # La integración anterior cubre alta, revisión y commit con Git real.
+        # Aquí interesan la reapertura, los seis intentos y la persistencia.
+        rama = "release/v0.1"
+        altas = motor.altas_backlog._Altas(self.root, rama)
+
+        def guardar(archivos, mensaje, **kwargs):
+            for ruta, contenido in archivos.items():
+                ruta.parent.mkdir(parents=True, exist_ok=True)
+                ruta.write_bytes(contenido)
+            return "commit-simulado"
+
+        self.enterContext(patch.object(altas, "_siguiente", return_value="B-DEM-0001"))
+        self.enterContext(patch.object(altas, "_guardar", side_effect=guardar))
+        self.enterContext(patch.object(motor.altas_backlog, "operacion", return_value=nullcontext(altas)))
+        self.enterContext(patch.object(motor, "git", return_value=rama))
+        self.enterContext(
+            patch.object(
+                motor,
+                "_verificar",
+                side_effect=lambda root, *a, **kw: (4, motor.huella_producto(root), "fallo persistente"),
+            )
+        )
         comando = f'"{sys.executable}" suite.py'
         dificultades = []
         revisiones = []
@@ -779,8 +801,9 @@ class OrquestadorLigeroTests(unittest.TestCase):
         self.assertFalse((self.root / motor.PARADA).exists())
 
     def test_lanzar_timeout_devuelve_124_y_corta_proceso(self):
-        cmd = [sys.executable, "-c", "import time; print('inicio', flush=True); time.sleep(30)"]
-        cod, m, sal = motor.lanzar(cmd, self.root, "agy", timeout=0.4, gracia_cierre=0.05)
+        # Bajo carga, el arranque del intérprete puede consumir por sí solo 400 ms.
+        cmd = [sys.executable, "-I", "-S", "-c", "import time; print('inicio', flush=True); time.sleep(30)"]
+        cod, m, sal = motor.lanzar(cmd, self.root, "agy", timeout=1.5, gracia_cierre=0.05)
         self.assertEqual(cod, 124)
         self.assertTrue(m.get("timeout"))
         self.assertIn("inicio", sal)

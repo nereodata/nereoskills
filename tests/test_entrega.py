@@ -18,24 +18,31 @@ class EntregaTests(unittest.TestCase):
     iid = "T-DEM-0045"
     rama = "hotfix/v1.3.11"
 
-    def setUp(self):
-        temporal = tempfile.TemporaryDirectory()
-        self.addCleanup(temporal.cleanup)
-        self.root = Path(temporal.name).resolve()
-        self.ficha = self.root / f"docs/plan/tasks/{self.iid}.md"
-        self.ficha.parent.mkdir(parents=True)
-        self.ficha.write_text(
-            f"---\nid: {self.iid}\nversion: v1.3.11\nstatus: planned\ntitle: Entrega segura\n---\n", encoding="utf-8"
+    @classmethod
+    def setUpClass(cls):
+        cls.plantilla = Path(cls.enterClassContext(tempfile.TemporaryDirectory())).resolve()
+        ruta = cls.plantilla / f"docs/plan/tasks/{cls.iid}.md"
+        ruta.parent.mkdir(parents=True)
+        ruta.write_text(
+            f"---\nid: {cls.iid}\nversion: v1.3.11\nstatus: planned\ntitle: Entrega segura\n---\n", encoding="utf-8"
         )
-        (self.root / "task_config.yaml").write_text("project:\n  version: v1.3.11\n", encoding="utf-8")
-        self.git("init", "-qb", self.rama)
-        self.git("config", "user.name", "Pruebas")
-        self.git("config", "user.email", "test@example.invalid")
-        self.git("config", "commit.gpgsign", "false")
-        self.git("add", ".")
-        self.git("commit", "-qm", "base")
-        motor.excluir(self.root)
-        self.inicial = self.git("rev-parse", "HEAD")
+        (cls.plantilla / "task_config.yaml").write_text("project:\n  version: v1.3.11\n", encoding="utf-8")
+        for args in (
+            ("init", "-qb", cls.rama),
+            ("config", "user.name", "Pruebas"),
+            ("config", "user.email", "test@example.invalid"),
+            ("config", "commit.gpgsign", "false"),
+            ("add", "."),
+            ("commit", "-qm", "base"),
+        ):
+            subprocess.check_call(["git", *args], cwd=cls.plantilla)
+        motor.excluir(cls.plantilla)
+        cls.inicial = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=cls.plantilla, encoding="utf-8").strip()
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        shutil.copytree(self.plantilla, self.root, dirs_exist_ok=True)
+        self.ficha = self.root / f"docs/plan/tasks/{self.iid}.md"
 
     def git(self, *args):
         return subprocess.check_output(["git", *args], cwd=self.root, encoding="utf-8").strip()

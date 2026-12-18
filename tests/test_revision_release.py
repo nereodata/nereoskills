@@ -4,7 +4,6 @@ import contextlib
 import importlib.util
 import io
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -26,47 +25,6 @@ _SPEC_REL.loader.exec_module(_check_rel)
 class RevisionesReleaseTests(unittest.TestCase):
     """Preflight local, publicación y selector sin red ni arneses reales."""
 
-    @classmethod
-    def setUpClass(cls):
-        cls._tpl_dir = tempfile.TemporaryDirectory()
-        tpl = Path(cls._tpl_dir.name) / "tpl"
-        tpl.mkdir()
-        env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
-        for rel, txt in (
-            (
-                "task_config.yaml",
-                "project:\n  version: v1.1.2\nlevels:\n  master:\n    path: docs/plan/\n    folders:\n      tasks: tasks/\n      bugs: bugs/\n",
-            ),
-            ("pyproject.toml", '[project]\nversion = "1.1.2"\n'),
-            ("CHANGELOG.md", "## [1.1.2]\nFix\n"),
-            (".gitignore", "remote.git/\n"),
-            (
-                "docs/plan/bugs/B-ADV-0100.md",
-                "---\nid: B-ADV-0100\nversion: v1.1.2\nstatus: completed\ndepende_de: []\n---\n",
-            ),
-        ):
-            p = tpl / rel
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(txt, encoding="utf-8")
-        for name in ("requirements", "req_analysis", "platform_plan", "platform_review", "work_plan"):
-            (tpl / f"docs/{name}.md").write_text("APROBADO\n", encoding="utf-8")
-        remote = tpl / "remote.git"
-        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=tpl, env=env, check=True)
-        subprocess.run(["git", "config", "user.email", "test@example.invalid"], cwd=tpl, env=env, check=True)
-        subprocess.run(["git", "config", "user.name", "Test"], cwd=tpl, env=env, check=True)
-        subprocess.run(["git", "init", "--bare", "-q", str(remote)], env=env, check=True)
-        subprocess.run(["git", "remote", "add", "origin", str(remote)], cwd=tpl, env=env, check=True)
-        subprocess.run(["git", "add", "."], cwd=tpl, env=env, check=True)
-        subprocess.run(["git", "commit", "-qm", "fixture"], cwd=tpl, env=env, check=True)
-        subprocess.run(["git", "push", "-q", "origin", "main"], cwd=tpl, env=env, check=True)
-        subprocess.run(["git", "checkout", "-qb", "hotfix/v1.1.2"], cwd=tpl, env=env, check=True)
-        cls._tpl_root = tpl
-        cls._tpl_remote = remote
-
-    @classmethod
-    def tearDownClass(cls):
-        cls._tpl_dir.cleanup()
-
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -84,37 +42,16 @@ class RevisionesReleaseTests(unittest.TestCase):
     def preparar_git(self):
         """Prepara referencias publicables y un remoto bare exclusivamente local."""
         self.remote = self.root / "remote.git"
-        extra_files = {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
-        shutil.copytree(self._tpl_root, self.root, dirs_exist_ok=True)
-        git_cfg = self.root / ".git" / "config"
-        cfg_txt = git_cfg.read_text(encoding="utf-8")
-        cfg_txt = cfg_txt.replace(str(self._tpl_remote), self.remote.as_posix()).replace(
-            self._tpl_remote.as_posix(), self.remote.as_posix()
-        )
-        git_cfg.write_text(cfg_txt, encoding="utf-8")
-        # Sincronizar cualquier ajuste hecho antes de preparar_git()
-        cambios = False
-        actuales = {
-            p.relative_to(self.root)
-            for p in self.root.rglob("*")
-            if p.is_file()
-            and not {".git", "remote.git"}.intersection(p.relative_to(self.root).parts)
-            and p.name != ".gitignore"
-        }
-        for rel in actuales - set(extra_files):
-            (self.root / rel).unlink()
-            cambios = True
-        for rel, data in extra_files.items():
-            dest = self.root / rel
-            if not dest.exists() or dest.read_bytes() != data:
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_bytes(data)
-                cambios = True
-        if cambios:
-            self.git("add", "-A")
-            self.git("commit", "-qm", "sync-fixture")
-            self.git("branch", "-f", "main", "HEAD")
-            self.git("push", "-qf", "origin", "main")
+        self.write(".gitignore", "remote.git/\n")
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.email", "test@example.invalid")
+        self.git("config", "user.name", "Test")
+        self.git("init", "--bare", "-q", str(self.remote))
+        self.git("remote", "add", "origin", str(self.remote))
+        self.git("add", ".")
+        self.git("commit", "-qm", "base")
+        self.git("push", "-q", "origin", "main")
+        self.git("switch", "-qc", "hotfix/v1.1.2")
 
     def git(self, *args):
         """Ejecuta Git en la fixture sin configuración personal."""
@@ -134,13 +71,16 @@ class RevisionesReleaseTests(unittest.TestCase):
             and p.relative_to(self.root).as_posix() != ".adevv-metricas/registro.lock"
             and not p.name.startswith("orquestar_")
         }
-        return (
-            self.git("show-ref"),
-            self.git("branch", "--show-current"),
-            self.git("ls-files", "--stage"),
-            self.git("ls-remote", "origin"),
-            files,
-        )
+        # La fixture usa refs en disco. Compararlas junto con HEAD e índice
+        # detecta también cambios locales aunque no llegue a ejecutarse push.
+        for nombre in (".git", "remote.git"):
+            admin = self.root / nombre
+            rutas = [admin / f for f in ("HEAD", "index", "packed-refs")]
+            rutas.extend((admin / "refs").rglob("*"))
+            for archivo in rutas:
+                if archivo.is_file():
+                    files[archivo.relative_to(self.root).as_posix()] = archivo.read_bytes()
+        return files
 
     def write(self, path, text):
         """Escribe artefactos de la fixture aislada."""
@@ -167,7 +107,6 @@ class RevisionesReleaseTests(unittest.TestCase):
         return subprocess.CompletedProcess([], rc, out.getvalue(), err.getvalue())
 
     def test_cierre_rechaza_ausente_rechazado_vacio_y_na_sin_motivo(self):
-        self.preparar_git()
         for text in (None, "", "**Veredicto:** RECHAZADO\n", "**Veredicto:** N/A\n"):
             with self.subTest(report=text):
                 if text is not None:
@@ -182,7 +121,6 @@ class RevisionesReleaseTests(unittest.TestCase):
                     self.assertIn("N/A sin justificación", result.stdout)
 
     def test_recuperar_hades_desbloquea_y_na_exige_motivo(self):
-        self.preparar_git()
         self.assertNotEqual(self.preflight().returncode, 0)
         for text in (
             "**Veredicto:** APROBADO\n",
@@ -253,8 +191,6 @@ class RevisionesReleaseTests(unittest.TestCase):
                     self.item(iid, "v1.1.2", "completed")
                     if informe:
                         self.report(informe, iid)
-                    if not (self.root / ".git").exists():
-                        self.preparar_git()
                     before = self.snapshot()
                     result = self.preflight()
                     self.assertEqual(before, self.snapshot())

@@ -12,9 +12,8 @@ from adevv import cli
 from adevv.migrate import (
     diagnosticar_migracion,
     ejecutar_migrar,
-    formatear_diagnostico,
 )
-from tests import aislamiento_telegram
+from tests import aislamiento_telegram  # noqa: F401 - bloquea envíos reales al importar
 
 
 class TestMigrate(unittest.TestCase):
@@ -247,7 +246,12 @@ class TestMigrate(unittest.TestCase):
         """Verifica despacho de subcomando adevv migrar."""
         out = io.StringIO()
         err = io.StringIO()
-        with patch("adevv.cli.Path.cwd", return_value=self.root):
+        with (
+            patch("adevv.cli.Path.cwd", return_value=self.root),
+            patch.dict(os.environ, {"ADEVV_HOME": str(self.root / ".adevv")}),
+            patch("adevv.cli.updater.evaluar_comprobacion_actualizacion", return_value=(None, "", None)),
+            patch("adevv.processes.detectar_procesos_adevv", return_value=[]),
+        ):
             code = cli.main_cli(["migrar"], out=out, err=err)
             self.assertEqual(code, 0)
             self.assertIn("Sin pendientes", out.getvalue())

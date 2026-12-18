@@ -7,11 +7,10 @@ rutas relativas que empiecen por .agents/, invocaciones python .../*.py,
 referencias a skills/<nombre>/scripts ni rutas relativas ../.
 """
 
-import os
 import re
 import unittest
 from pathlib import Path
-from tests import aislamiento_telegram
+from tests import aislamiento_telegram  # noqa: F401 - bloquea envíos reales al importar
 
 
 class TestInstructionsCleanliness(unittest.TestCase):

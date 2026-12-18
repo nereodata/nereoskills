@@ -1,16 +1,12 @@
 """Pruebas unitarias y de integración para el almacén y la sincronización con arneses."""
 
-import hashlib
-import json
 import os
-import shutil
 import tempfile
 import unittest
 from unittest.mock import patch
 from pathlib import Path
 
 from adevv.store import (
-    get_adevv_home,
     get_active_info,
     set_active_info,
     get_config,
@@ -23,15 +19,12 @@ from adevv.store import (
     write_json_atomic,
 )
 from adevv.sync import (
-    DESTINOS,
     calcular_sha256,
-    obtener_estado_destino,
-    planificar_sincronizacion,
     resolver_rutas_contenido,
     sincronizar_destinos,
     EstadoDestino,
 )
-from tests import aislamiento_telegram
+from tests import aislamiento_telegram  # noqa: F401 - bloquea envíos reales al importar
 
 
 class TestStore(unittest.TestCase):

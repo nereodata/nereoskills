@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -17,10 +18,18 @@ class RevisionDocumentalTests(unittest.TestCase):
     version = "v1.1.0"
     tutorial = "docs/tutorial.md"
 
+    @classmethod
+    def setUpClass(cls):
+        cls.plantilla = Path(cls.enterClassContext(tempfile.TemporaryDirectory())).resolve()
+        ejemplo = cls()
+        ejemplo.root = cls.plantilla
+        ejemplo.crear_historial()
+
     def setUp(self):
-        temporal = tempfile.TemporaryDirectory()
-        self.addCleanup(temporal.cleanup)
-        self.root = Path(temporal.name).resolve()
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        shutil.copytree(self.plantilla, self.root, dirs_exist_ok=True)
+
+    def crear_historial(self):
         self.git("init", "-qb", "main")
         self.git("config", "user.name", "Adevv pruebas")
         self.git("config", "user.email", "test@example.invalid")

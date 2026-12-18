@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 import io
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -14,12 +15,14 @@ from adevv import backlog, cli
 
 
 class AltaTests(unittest.TestCase):
-    def setUp(self):
-        temporal = tempfile.TemporaryDirectory()
-        self.addCleanup(temporal.cleanup)
-        self.base = Path(temporal.name).resolve()
-        self.root = self.base / "repo"
-        self.root.mkdir()
+    @classmethod
+    def setUpClass(cls):
+        cls.plantilla = Path(cls.enterClassContext(tempfile.TemporaryDirectory())).resolve()
+        ejemplo = cls()
+        ejemplo.root = cls.plantilla
+        ejemplo.crear_historial()
+
+    def crear_historial(self):
         self.git("init", "--quiet", "-b", "main")
         self.git("config", "user.name", "Pruebas")
         self.git("config", "user.email", "pruebas@example.invalid")
@@ -29,6 +32,11 @@ class AltaTests(unittest.TestCase):
         self.escribir(self.root, "app.py", "uno\n")
         self.git("add", "--", "task_config.yaml", "app.py")
         self.git("commit", "-qm", "base")
+
+    def setUp(self):
+        self.base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.root = self.base / "repo"
+        shutil.copytree(self.plantilla, self.root)
         self.borrador = self.escribir(
             self.base, "alta.md", '---\ntitle: "Ficha para más adelante"\nversion: v1.4.0\n---\n\n# {{ID}}\n'
         )
