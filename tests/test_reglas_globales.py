@@ -139,7 +139,32 @@ class ReglasGlobalesTests(unittest.TestCase):
             resultado = sync.sincronizar_destinos()["codex"]
         self.assertIn("AGENTS.md", resultado["conflictos"])
         self.assertEqual(ruta.read_bytes(), b"Otros cambios")
-        self.assertNotIn(ruta.name, store.get_sync_registry("codex")["reglas"])
+        self.assertNotIn(ruta.name, store.get_sync_registry("reglas-codex") or {})
+
+    def test_instalador_anterior_no_descarta_la_huella_al_reescribir_su_registro(self):
+        sync.sincronizar_destinos()
+        for clave in self.destinos:
+            previo = store.get_sync_registry(clave)
+            # La CLI 1.5.2 vuelve a guardar solo estos dos campos al terminar instalar.
+            store.set_sync_registry(clave, {"version": previo["version"], "files": previo["files"]})
+        self.plantilla.write_text("Nueva política", encoding="utf-8")
+        for clave, resultado in sync.sincronizar_destinos().items():
+            self.assertEqual(resultado["conflictos"], [])
+            self.assertIn("Nueva política", self.destinos[clave].read_text(encoding="utf-8"))
+
+    def test_cli_actual_completa_activacion_aplazada_por_cli_anterior(self):
+        # La CLI antigua considera al día las skills aunque no se hayan escrito las reglas.
+        for clave in self.destinos:
+            store.set_sync_registry(clave, {"version": "1.5.3", "files": {}})
+        self.bucles.return_value = [{"tipo": "bucle", "pid": 42, "cwd": "proyecto"}]
+        with patch.object(updater, "limpiar_versiones_antiguas"):
+            self.assertEqual(cli.main_cli(["--version"], io.StringIO(), io.StringIO()), 0)
+            self.assertFalse(any(p.exists() for p in self.destinos.values()))
+            self.bucles.return_value = []
+            self.assertEqual(cli.main_cli(["--version"], io.StringIO(), io.StringIO()), 0)
+        for clave, ruta in self.destinos.items():
+            self.assertIn("Regla de prueba", ruta.read_text(encoding="utf-8"))
+            self.assertIn(ruta.name, store.get_sync_registry("reglas-" + clave))
 
     def test_ignora_enlaces_incluso_al_forzar(self):
         ruta = self.destinos["claude"]

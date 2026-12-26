@@ -338,7 +338,9 @@ def planificar_sincronizacion(
 
     # Las reglas comparten archivo con el usuario. Nunca se registran como archivos
     # completos para que ni el borrado de obsoletos ni --forzar los sobrescriban.
-    reglas = registro.get("reglas") if registro_valido else None
+    # Una CLI anterior puede volver a escribir su registro con solo version y files
+    # después de ejecutar el sincronizador de la versión entrante.
+    reglas = get_sync_registry("reglas-" + destino_key)
     reglas = dict(reglas) if isinstance(reglas, dict) else {}
     regla = None
     plantilla = origen_dir / "adevv/reglas_globales.md"
@@ -556,7 +558,9 @@ def sincronizar_destinos(
                 if regla.anterior != regla.contenido:
                     _escribir_regla(regla)
                     escritos += 1
-                plan["reglas"][regla.ruta.name] = regla.huella
+                if plan["reglas"].get(regla.ruta.name) != regla.huella:
+                    plan["reglas"][regla.ruta.name] = regla.huella
+                    set_sync_registry("reglas-" + destino_key, plan["reglas"])
             except (OSError, ValueError):
                 conflictos.append(regla.ruta.name)
         estado_final = EstadoDestino.INCOMPLETO if conflictos else EstadoDestino.SINCRONIZADO
@@ -564,7 +568,6 @@ def sincronizar_destinos(
         nuevo_registro: Dict[str, Any] = {
             "version": version,
             "files": nuevo_registro_archivos,
-            "reglas": plan["reglas"],
         }
         set_sync_registry(destino_key, nuevo_registro)
 

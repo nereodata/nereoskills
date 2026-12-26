@@ -8,14 +8,17 @@ La arquitectura separa **conocimiento** (skills) de **ejecución**: las skills d
 
 ## 🚀 Instalación y sincronización global
 
-Instala Adevv una sola vez por máquina mediante una única orden desde una versión publicada fija en el origen, y sincroniza las carpetas globales de tus arneses (Claude Code, Codex y Antigravity):
+Instala el ejecutable de Adevv para tu usuario y sincroniza las instrucciones globales de Claude Code, Codex y Antigravity.
 
 ```bash
-pip install --user git+https://github.com/nereodata/nereoskills.git@v0.1.0 && adevv instalar
+python -m pip install --user --upgrade git+https://github.com/nereodata/nereoskills.git@v1.5.3
+adevv instalar
 ```
 
-> Si usas `uv`: `uv tool install git+https://github.com/nereodata/nereoskills.git@v0.1.0 && adevv instalar`.
+> Si usas `uv`, sustituye la orden de pip por `uv tool install --force git+https://github.com/nereodata/nereoskills.git@v1.5.3`.
 > Si `adevv` no está en tu PATH, añade el directorio de scripts de usuario de Python (`%APPDATA%\Python\Python312\Scripts` en Windows o `~/.local/bin` en Linux/macOS).
+
+**Si vienes de una versión anterior a 1.5.3**, actualiza primero el ejecutable con pip o uv como se indica arriba, aunque `adevv --version` ya muestre el motor 1.5.3. Si aún tienes un motor anterior, ejecuta `adevv actualizar 1.5.3`. Termina con `adevv instalar` cuando ya no haya bucles activos y reinicia las sesiones de los arneses. Comprueba con `adevv comprobar --help` que el ejecutable reconoce la validación de fichas. El actualizador del motor por sí solo no sustituye la CLI que instaló pip o uv. Las CLI antiguas pueden omitir reglas al reanudar una sincronización aplazada.
 
 Al ejecutar `adevv instalar`:
 1. Comprueba si existe una versión publicada superior en el origen y la actualiza automáticamente.
@@ -115,10 +118,7 @@ El bucle avanza desde los requisitos y el plan hasta la revisión de cada versi�
 
 ## 🛠️ Integración en proyectos consumer
 
-1. **Instalar Adevv**:
-   ```bash
-   pip install --user git+https://github.com/nereodata/nereoskills.git@v0.1.0
-   ```
+1. **Instalar Adevv** siguiendo la [instalación global](#-instalación-y-sincronización-global) de este documento.
 2. **Sincronizar arneses**:
    ```bash
    adevv instalar
