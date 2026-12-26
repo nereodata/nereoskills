@@ -181,6 +181,63 @@ class RevisionesReleaseTests(unittest.TestCase):
             git.assert_called_once_with(self.root.resolve(), "branch", "--show-current")
         self.assertEqual(antes, self.snapshot())
 
+    def test_revision_transversal_no_admite_exencion_ni_dictamen_individual(self):
+        version = "v1.1.2"
+        iid = "B-ADV-0100"
+        self.report("**Veredicto:** APROBADO\n")
+        ruta = f"docs/review/versions/{version}-arquitectura.md"
+        self.write(f"docs/review/versions/{version}-revision.md", "Revision final\n")
+        incompatibles = (
+            "**Veredicto:** N/A\nMotivo: entrega fuera de superficies criticas.\n",
+            f"**Veredicto:** APROBADO\nFicha: {iid}\n",
+        )
+        with patch.object(motor, "git", return_value=f"hotfix/{version}"):
+            for texto in incompatibles:
+                with self.subTest(texto=texto):
+                    self.write(ruta, texto)
+                    self.assertEqual(motor.estado(self.root, "docs")[1], "revisar-version")
+                    with self.assertRaisesRegex(release_tools.ReleaseValidationError, "arquitectura"):
+                        release_tools.validar_publicacion(self.root, version)
+            informe = self.root / ruta
+            informe.unlink()
+
+            # Una respuesta incompatible de Hades no puede sellarse, con o sin informe previo.
+            for anterior in (None, b"**Veredicto:** RECHAZADO\nHallazgo pendiente.\n"):
+                if anterior is not None:
+                    informe.write_bytes(anterior)
+                for texto in incompatibles:
+                    with self.subTest(anterior=anterior, texto=texto):
+
+                        def revision(*args, **kwargs):
+                            if "Ficha:" in texto:
+                                informe.write_text(texto, encoding="utf-8")
+                                return 0, {}, "Informe guardado."
+                            return 0, {}, texto
+
+                        with patch.object(motor, "_invocar_supervisado", side_effect=revision):
+                            resultado, _ = motor._ejecutar_revision_directa(
+                                self.root, "revisar-version", version, f"hotfix/{version}"
+                            )
+                        self.assertEqual(resultado, "SIN_PROGRESO")
+                        if anterior is None:
+                            self.assertFalse(informe.exists())
+                        else:
+                            self.assertEqual(informe.read_bytes(), anterior)
+                        with self.assertRaisesRegex(release_tools.ReleaseValidationError, "arquitectura"):
+                            release_tools.validar_publicacion(self.root, version)
+
+            with patch.object(
+                motor, "_invocar_supervisado", return_value=(0, {}, "**Veredicto:** APROBADO\nRevision transversal.")
+            ):
+                resultado, _ = motor._ejecutar_revision_directa(
+                    self.root, "revisar-version", version, f"hotfix/{version}"
+                )
+            self.assertEqual(resultado, "OK")
+            self.assertEqual(release_tools.pendientes_cierre(self.root, version, arquitectura=True), [])
+            estado = motor.estado(self.root, "docs")
+            self.assertEqual(estado[0], "PARAR")
+            self.assertIn("terminada", estado[1])
+
     def test_publicacion_y_selector_exigen_revisar_la_ultima_reparacion_de_suite(self):
         version = "v1.1.2"
         self.item("B-ADV-0100", version, "completed", extra="suite_ronda: segunda\n")

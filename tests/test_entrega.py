@@ -122,6 +122,26 @@ class EntregaTests(unittest.TestCase):
         self.assertEqual(self.ejecutar(editar), 0)
         self.comprobar_revision_pendiente()
 
+    def test_entrega_en_ruta_critica_con_punto_no_se_exime(self):
+        ruta = ".github/workflows/release.yml"
+        (self.root / "orchestration.json").write_text(
+            '{"execution": {"critical_paths": [".github/workflows/"]}}', encoding="utf-8"
+        )
+        self.git("add", ".")
+        self.git("commit", "-qm", "configurar ruta critica")
+
+        def editar(root, *args, **kwargs):
+            motor.intervencion._actualizar_estado_ficha(self.ficha, "completed")
+            flujo = root / ruta
+            flujo.parent.mkdir(parents=True)
+            flujo.write_text("name: Release\n", encoding="utf-8")
+            return 0, {}, "Listo"
+
+        self.assertEqual(self.ejecutar(editar), 0)
+        self.comprobar_revision_pendiente()
+        self.assertFalse((self.root / f"docs/review/code_reviews/{self.iid}-code-review.md").exists())
+        self.assertEqual(motor.contexto_ejecucion.toca_superficie_critica(self.root, ["./" + ruta]), [ruta])
+
     def test_inventario_es_critico_por_defecto_y_respeta_la_configuracion(self):
         rutas = ["adevv/inventario.py", "adevv/revisiones.py", "src/app.py"]
         self.assertEqual(motor.contexto_ejecucion.toca_superficie_critica(self.root, rutas), rutas[:2])

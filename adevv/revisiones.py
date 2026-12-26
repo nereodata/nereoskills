@@ -262,7 +262,15 @@ def _ficha_declarada(texto):
     return None
 
 
-def motivo_informe(path, *, iid=None):
+def _motivo_alcance_arquitectura(texto, veredicto):
+    if re.search(r"^\s*(?:\*\*)?Ficha(?:\*\*)?:", "\n".join(texto.splitlines()[:40]), re.I | re.M):
+        return "informe individual, no transversal"
+    if veredicto == "N/A":
+        return "N/A no admite revisión transversal"
+    return ""
+
+
+def motivo_informe(path, *, iid=None, arquitectura=False):
     """Valida el veredicto formal de un informe de revisión."""
     try:
         texto = Path(path).read_text(encoding="utf-8")
@@ -273,6 +281,8 @@ def motivo_informe(path, *, iid=None):
     if iid and (otra := _ficha_declarada(texto)) and otra != iid:
         return f"el informe corresponde a {otra}"
     veredicto, _ = declaracion(texto)
+    if arquitectura and (motivo := _motivo_alcance_arquitectura(texto, veredicto)):
+        return motivo
     if veredicto == "APROBADO":
         return ""
     if veredicto == "RECHAZADO":
@@ -302,11 +312,11 @@ def archivar_informe(root: Path, informe: Path, contenido: bytes | None, *, avan
     return [copia]
 
 
-def sellar_informe(root, informe, iid, anterior, *, ronda=None, commit=None):
+def sellar_informe(root, informe, iid, anterior, *, ronda=None, commit=None, arquitectura=False):
     """Sella el producto observado, también si la revisión individual aún no tiene commit."""
     texto = informe.read_text(encoding="utf-8")
     veredicto, _ = declaracion(texto)
-    if not veredicto:
+    if not veredicto or (arquitectura and _motivo_alcance_arquitectura(texto, veredicto)):
         return "", []
     if iid and (otra := _ficha_declarada(texto)) and otra != iid:
         raise entrega.EntregaError(f"{iid}: el informe corresponde a {otra}. Comprueba la ruta del dictamen.")
@@ -371,7 +381,7 @@ def ultima_reparacion(items, version):
 
 def motivo_arquitectura(informe, items, version):
     """Aplica el mismo criterio al seleccionar el siguiente paso y al publicar."""
-    if motivo := motivo_informe(informe):
+    if motivo := motivo_informe(informe, arquitectura=True):
         return motivo
     ronda = ultima_reparacion(items, version)
     if ronda and not revisa_reparacion(informe, ronda):

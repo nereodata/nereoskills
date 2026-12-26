@@ -1672,7 +1672,9 @@ def _ejecutar_revision_directa(
     referencia = entrega.iniciar(root, rama) if (root / ".git").exists() else None
     entrega.comprobar_ruta(root, destino)
     bytes_antes = destino.read_bytes() if destino.is_file() else None
-    requiere_dictamen_nuevo = bytes_antes is not None and motivo_informe(destino) == ""
+    requiere_dictamen_nuevo = (
+        bytes_antes is not None and motivo_informe(destino, arquitectura=paso == "revisar-version") == ""
+    )
     with contextlib.ExitStack() as pila:
         destino_nuevo = destino
         if requiere_dictamen_nuevo:
@@ -1760,6 +1762,7 @@ def _ejecutar_revision_directa(
             bytes_antes,
             ronda=ronda,
             commit=referencia[1] if referencia else None,
+            arquitectura=paso == "revisar-version",
         )
         if not veredicto:
             _restaurar_informe(destino, bytes_antes)
