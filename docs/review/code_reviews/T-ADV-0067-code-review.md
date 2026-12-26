@@ -1,22 +1,10 @@
-**Veredicto:** RECHAZADO
-Producto revisado: 0ab18780357a72acc9d8b3a32519069a42b1a6e279e3df8722e5d06ea91e16b0
+**Veredicto:** APROBADO
+Producto revisado: 1e5007f37a19ea36d909bde6926e9a086746ac8e5d3cd5bedf5182e67700569d
 
-Revisé el cambio `ddcf1ab` frente a T-ADV-0067 y `PROJECT.md`. Comprobé la trazabilidad de las fichas, el reenvío de avisos y la gestión de decisiones por CLI y Telegram. La huella coincide con las evidencias en verde de formato, lint, limpieza de instrucciones y suite completa. Reproduje los casos siguientes en memoria, sin enviar mensajes, abrir ramas ni publicar.
+Revisé el cambio `5d70be4` frente a T-ADV-0067, `PROJECT.md` y el dictamen anterior. Los tres hallazgos de CA-M-3 quedan resueltos. No encontré un informe de replanteamiento.
 
-## Hallazgos
+- **Reasignaciones.** Repetir la consulta de un mismo traslado conserva la decisión. Tras aprobar la vuelta, una nueva ida queda pendiente con otro Q-ID. Comprobé también en memoria un ciclo entre tres versiones y verifiqué que las decisiones de otra ficha permanecen intactas.
+- **Integridad del registro.** Si falla la lectura o el contenido es inválido, el motor detiene la operación y conserva el archivo. La regresión comprueba que, recuperado el acceso, la respuesta original sigue vinculada a la apertura. Simulé además un Q-ID duplicado y comprobé que Telegram detiene el cierre antes de escribir o publicar.
+- **Previsión de Telegram.** `/lanzar` y `/estado` consultan la misma función y muestran la denegación de apertura con su Q-ID.
 
-### 🟠 ALTA · Una aprobación anterior autoriza otra reasignación (CA-M-3) · para: desarrollador
-
-En `skills/orquestar/intervencion.py:100-120`, la búsqueda por ficha y texto de acción recupera una aprobación indefinidamente. Tras aprobar el cambio de v1.4 a v1.5 y después la vuelta a v1.4, consulté otra vez la ida sin aportar decisión. La consulta devolvió 0 con la primera aprobación, `Q-0001`. Cronos queda autorizado a mover la ficha por tercera vez sin que el usuario haya aceptado ese nuevo traslado. Incluso `--decision no` se ignora al encontrar la fila ya respondida.
-
-Distinguir una consulta repetida de la misma operación de una nueva reasignación tras haber completado la anterior. Cubrir la ida, la vuelta y una nueva ida que debe quedar pendiente con otro Q-ID.
-
-### 🟠 ALTA · Un fallo de lectura permite aplicar una respuesta a otra excepción (CA-M-3) · para: desarrollador
-
-En `skills/orquestar/intervencion.py:21-29,77-89,109-120`, `_cargar` convierte un error de lectura en una lista vacía. La nueva ruta de aprobación usa esa lista para numerar la solicitud y reemplazar el registro. Con `Q-0001` pendiente para abrir v1.4, simulé un `OSError` de lectura al solicitar cerrar y publicar v1.5. La escritura posterior reutilizó `Q-0001` y borró la apertura. Una respuesta tardía a la apertura autorizó el cierre y publicación de v1.5 con código 0.
-
-Inicializar el registro vacío solo cuando el archivo no exista. Si no se puede leer o interpretar, conservarlo, informar del error y dejar la operación sin autorizar. Verificar que, al recuperarse la lectura, el Q-ID sigue asociado a la solicitud original.
-
-### 🔵 BAJA · Telegram anuncia una apertura denegada (CA-M-3) · destino: resolver
-
-En `skills/telegram_gateway/gateway.py:438-444`, `/lanzar` calcula la previsión con `motor.estado`. Simulé una denegación y obtuve «Siguiente estado previsto: PASO start-version v1.4» mientras `_estado_visible` devolvía «PARAR» con la denegación. El bucle sí respeta la decisión. Usar la misma previsión que `/estado` para mostrar el motivo y el Q-ID.
+La ronda mantiene el registro de los cambios ordinarios y los avisos sin bloqueo (CA-M-1 y CA-M-2). Para CA-M-4 comprobé que las evidencias en verde de las cuatro regresiones, la suite completa, Ruff y la limpieza de instrucciones corresponden a la huella actual. La ficha registra 238 pruebas descubiertas, 2 omitidas por requerir POSIX.
