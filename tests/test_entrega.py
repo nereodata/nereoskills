@@ -248,6 +248,68 @@ class EntregaTests(unittest.TestCase):
         self.assertEqual(self.git("rev-parse", "HEAD"), self.inicial)
         self.assertEqual(self.git("diff", "--cached", "--name-only"), "")
 
+    def test_pregunta_no_reabre_una_entrega_aprobada(self):
+        motor.intervencion._actualizar_estado_ficha(self.ficha, "completed")
+        informe = self.root / f"docs/review/code_reviews/{self.iid}-code-review.md"
+        informe.parent.mkdir(parents=True)
+        informe.write_text(f"**Veredicto:** APROBADO\nFicha: {self.iid}\n", encoding="utf-8")
+        motor.intervencion._actualizar_estado_ficha(self.ficha, "completed", nota="Anotación administrativa")
+        antes = self.ficha.read_bytes(), informe.read_bytes()
+        with patch("sys.stderr", new_callable=io.StringIO) as error:
+            self.assertNotEqual(self.preguntar(self.iid), 0)
+        self.assertIn("cerrada", error.getvalue())
+        self.assertFalse((self.root / motor.intervencion.ARCHIVO).exists())
+        self.assertEqual((self.ficha.read_bytes(), informe.read_bytes()), antes)
+        self.assertEqual(motor.estado(self.root)[1], "revisar-version")
+        self.assertEqual(revisiones.pendientes_cierre(self.root, "v1.3.11"), [])
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.inicial)
+
+    def test_respuesta_pendiente_no_reabre_una_ficha_cerrada_despues(self):
+        qid = motor.intervencion.solicitar(self.root, motor, self.iid, "¿Continuar?")
+        motor.intervencion._actualizar_estado_ficha(self.ficha, "completed")
+        antes = self.ficha.read_bytes()
+        with patch("sys.stdout", new_callable=io.StringIO) as salida:
+            self.assertNotEqual(motor.main(["--root", str(self.root), "--responder", qid, "Sí"]), 0)
+        self.assertIn("cerrada", salida.getvalue())
+        self.assertEqual(self.ficha.read_bytes(), antes)
+        self.assertEqual(motor.intervencion.pendiente_para(self.root, self.iid)["id"], qid)
+
+    def test_respuesta_con_bom_reactiva_la_ficha_en_el_selector(self):
+        qid = motor.intervencion.solicitar(self.root, motor, self.iid, "¿Continuar?")
+        self.ficha.write_bytes(b"\xef\xbb\xbf" + self.ficha.read_bytes())
+        self.assertEqual(motor.estado(self.root)[0], "PARAR")
+        ok, mensaje = motor.intervencion.responder(self.root, motor, qid, "Sí")
+        self.assertTrue(ok, mensaje)
+        self.assertEqual(motor.estado(self.root)[1:3], ("task-dev", self.iid))
+        self.assertNotIn("pendiente_de", motor.frontmatter(self.ficha))
+        self.assertTrue(self.ficha.read_bytes().startswith(b"\xef\xbb\xbf"))
+        self.assertIsNone(motor.intervencion.pendiente_para(self.root, self.iid))
+        motor.intervencion.solicitar(self.root, motor, self.iid, "¿Algo más?")
+        self.assertEqual(motor.estado(self.root)[0], "PARAR")
+
+    def test_respuesta_se_puede_reintentar_si_falla_la_actualizacion(self):
+        qid = motor.intervencion.solicitar(self.root, motor, self.iid, "¿Continuar?")
+        preguntas = self.root / motor.intervencion.ARCHIVO
+        antes = preguntas.read_bytes(), self.ficha.read_bytes()
+        for operacion, fallo in (
+            ("_actualizar_estado_ficha", OSError("sin espacio")),
+            ("_actualizar_estado_ficha", None),
+            ("_guardar", OSError("registro no disponible")),
+        ):
+            with (
+                self.subTest(operacion=operacion, fallo=fallo),
+                patch.object(motor.intervencion, operacion, side_effect=fallo, return_value=None),
+            ):
+                ok, mensaje = motor.intervencion.responder(self.root, motor, qid, "Sí")
+                self.assertFalse(ok, mensaje)
+                self.assertIn("sigue pendiente", mensaje)
+                self.assertEqual((preguntas.read_bytes(), self.ficha.read_bytes()), antes)
+                self.assertEqual(motor.estado(self.root)[0], "PARAR")
+        ok, mensaje = motor.intervencion.responder(self.root, motor, qid, "Sí")
+        self.assertTrue(ok, mensaje)
+        self.assertEqual(motor.estado(self.root)[1:3], ("task-dev", self.iid))
+        self.assertEqual(self.ficha.read_text(encoding="utf-8").count("Respuesta humana"), 1)
+
     def test_preguntar_solo_confirma_la_ficha_y_admite_versiones(self):
         (self.root / "ajeno.txt").write_text("preparado", encoding="utf-8")
         self.git("add", "ajeno.txt")

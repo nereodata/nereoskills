@@ -65,7 +65,7 @@ En una [entrega individual](docs/orquestacion.md#entrega-individual-y-dictámene
 
 ### Orquestador (`/orquestar`)
 
-Cada ficha conserva el cambio, su motivo y responsable. Ante decisiones delicadas dentro del objetivo, el agente envía un aviso informativo y continúa. Si falta un recurso externo, `adevv orquestar --preguntar <ID> "<pregunta>"` bloquea la ficha hasta recibir respuesta.
+Cada ficha conserva el cambio, su motivo y responsable. Ante decisiones delicadas dentro del objetivo, el agente envía un aviso informativo y continúa. Si falta un recurso externo, `adevv orquestar --preguntar <ID> "<pregunta>"` bloquea una ficha abierta hasta recibir respuesta. Las preguntas y respuestas dejan intactas las fichas cerradas. Si falla la escritura al reactivar una ficha, corrige el problema y repite `adevv orquestar --responder <Q-ID> "<respuesta>"` con el mismo Q-ID.
 
 Abrir o cerrar una versión, publicar o reasignar una ficha requiere una decisión explícita. Consulta `adevv orquestar --preguntas` y responde en el chat de origen, con `adevv orquestar --responder Q-0001 sí` o con `/responder Q-0001 sí` en Telegram. Basta una respuesta. Si respondes `no` o no contestas, la acción queda sin ejecutar. Tras aprobar una apertura, relanza el bucle. Consulta los [ejemplos de avisos y aprobaciones](docs/orquestacion.md#avisos-y-aprobaciones).
 

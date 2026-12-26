@@ -4,6 +4,8 @@ from datetime import datetime
 import json
 from pathlib import Path
 import re
+import shutil
+import tempfile
 
 from adevv import entrega, inventario
 from adevv.registro_metricas import bloqueo
@@ -69,12 +71,9 @@ def _actualizar_estado_ficha(
     dificultad: str | None = None,
     responsable: str = "Adevv",
 ) -> None:
-    if not ficha or not ficha.is_file():
-        return
-    texto = ficha.read_text(encoding="utf-8")
-    m = re.match(r"^(---\s*\n)(.*?)(\n---)(.*)$", texto, re.S)
+    m = inventario.partes_ficha(ficha)
     if not m:
-        return
+        raise RegistroError(f"No se encontró la cabecera de {ficha.name}.")
     excluir = ("status", "pendiente_de", "dificultad") if dificultad else ("status", "pendiente_de")
     patron = re.compile(rf"^({'|'.join(excluir)})\s*:")
     lineas = [l for l in m.group(2).splitlines() if not patron.match(l)]
@@ -173,7 +172,35 @@ def _ficha_activa(root, motor, iid):
     if clave_version(iid):
         return None
     inventario.comprobar_trabajo(root, iid)
-    return motor.fichero_de(root, iid)
+    ficha = motor.fichero_de(root, iid)
+    if not ficha:
+        raise RegistroError(f"No se encontró la ficha {iid}.")
+    estado = str(motor.frontmatter(ficha).get("status") or "").strip().lower()
+    if estado in inventario.CERRADO:
+        raise RegistroError(f"La ficha {iid} está cerrada ({estado}). Una pregunta no puede reabrirla.")
+    return ficha
+
+
+def _guardar_con_ficha(root, filas, ficha, estado, **cambios):
+    """Publica la ficha comprobada antes del registro y revierte si falla el segundo guardado."""
+    if ficha is None:  # Las preguntas de versión solo tienen registro.
+        _guardar(root, filas)
+        return
+    with tempfile.TemporaryDirectory(dir=ficha.parent) as carpeta:
+        nueva = Path(carpeta) / ficha.name
+        shutil.copy2(ficha, nueva)
+        _actualizar_estado_ficha(nueva, estado, **cambios)
+        datos = inventario.frontmatter(nueva)
+        if datos.get("status") != estado or datos.get("pendiente_de") != cambios.get("pendiente_de"):
+            raise RegistroError(f"No se pudo actualizar {ficha.name} a {estado}.")
+        anterior = Path(carpeta) / "original"
+        shutil.copy2(ficha, anterior)
+        nueva.replace(ficha)
+        try:
+            _guardar(root, filas)
+        except OSError:
+            anterior.replace(ficha)
+            raise
 
 
 def solicitar(root: Path, motor, iid: str, pregunta: str, rama: str = "", *, al_bloquear=None) -> str:
@@ -186,9 +213,14 @@ def solicitar(root: Path, motor, iid: str, pregunta: str, rama: str = "", *, al_
             if not existente.get("accion") and _item_id(existente) == iid and existente.get("estado") == "pendiente":
                 return existente["id"]
         qid = _nueva(filas, iid, pregunta, rama=rama)["id"]
-        _guardar(root, filas)
-        if ficha:
-            _actualizar_estado_ficha(ficha, "blocked", "humano", f"### Pregunta pendiente ({qid})\n{pregunta.strip()}")
+        _guardar_con_ficha(
+            root,
+            filas,
+            ficha,
+            "blocked",
+            pendiente_de="humano",
+            nota=f"### Pregunta pendiente ({qid})\n{pregunta.strip()}",
+        )
     if ficha and al_bloquear:
         al_bloquear(ficha, qid)
     return qid
@@ -263,21 +295,20 @@ def responder(
             return True, resultado(objetivo)
         try:
             ficha = _ficha_activa(root, motor, iid)
+            _contestar(objetivo, texto_resp, usuario)
+            _guardar_con_ficha(
+                root,
+                filas,
+                ficha,
+                "planned",
+                nota=f"### Respuesta humana ({objetivo['id']})\n{texto_resp}",
+                responsable=f"Adevv por respuesta de {usuario or 'usuario local'}",
+            )
         except (ValueError, OSError, entrega.EntregaError) as error:
             return False, f"{objetivo['id']} sigue pendiente. {error}"
 
-        _contestar(objetivo, texto_resp, usuario)
-        _guardar(root, filas)
-
         if not ficha:
             return True, f"Respuesta registrada en {objetivo['id']} para {iid}."
-        _actualizar_estado_ficha(
-            ficha,
-            "planned",
-            None,
-            f"### Respuesta humana ({objetivo['id']})\n{texto_resp}",
-            responsable=f"Adevv por respuesta de {usuario or 'usuario local'}",
-        )
     if al_reactivar:
         al_reactivar(ficha)
     return True, f"Respuesta registrada en {objetivo['id']}; {iid} vuelve a planned."

@@ -80,10 +80,15 @@ def comprobar_ficha(iid, fm, activa):
         raise ValueError(f"{iid} no pertenece a la versión activa {nombre_version(activa)}.")
 
 
+def partes_ficha(path):
+    """Separa la cabecera YAML conservando el BOM y los delimitadores para la edición."""
+    texto = path.read_text(encoding="utf-8")
+    return re.match(r"^(\ufeff?---\s*\n)(.*?)(\n---)(.*)$", texto, re.S)
+
+
 def frontmatter(path):
-    texto = path.read_text(encoding="utf-8-sig")
-    m = re.match(r"^---\s*\n(.*?)\n---", texto, re.S)
-    return (load_yaml(m[1]) or {}) if m else {}
+    partes = partes_ficha(path)
+    return (load_yaml(partes[2]) or {}) if partes else {}
 
 
 def _visibles(root, carpetas):

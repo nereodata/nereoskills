@@ -2131,7 +2131,11 @@ def _proxy_motor():
 
 def responder_pregunta(root: Path, usuario: str, argumento: str, autorizados=None) -> str:
     qid, _, texto = (argumento or "").strip().partition(" ")
+    _, mensaje = _responder(root, usuario, qid, texto)
+    return mensaje
 
+
+def _responder(root: Path, usuario: str, qid: str, texto: str) -> tuple[bool, str]:
     def confirmar(ficha):
         ruta = str(ficha.relative_to(root))
         subprocess.run(["git", "add", "--", ruta], cwd=root, env=_git_env(), check=False)
@@ -2142,10 +2146,7 @@ def responder_pregunta(root: Path, usuario: str, argumento: str, autorizados=Non
             check=False,
         )
 
-    _, msg = intervencion.responder(
-        Path(root), _proxy_motor(), qid, texto, usuario=str(usuario), al_reactivar=confirmar
-    )
-    return msg
+    return intervencion.responder(Path(root), _proxy_motor(), qid, texto, usuario=str(usuario), al_reactivar=confirmar)
 
 
 def cargar_cierre_version():
@@ -3085,9 +3086,9 @@ def _main(argv):
         print(f"[orquestar] pregunta registrada ({qid}) para {iid}.")
         return 0
     if a.responder:
-        msg = responder_pregunta(root, "cli", f"{a.responder[0]} {a.responder[1]}")
+        ok, msg = _responder(root, "cli", *a.responder)
         print(msg)
-        return 0
+        return 0 if ok else 1
     if a.agente:
         texto = a.prompt or (a.prompt_file.read_text(encoding="utf-8") if a.prompt_file else sys.stdin.read())
         return agente(root, a.agente, texto, a.reintentos_arnes)

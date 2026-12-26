@@ -10,6 +10,7 @@ Todos los cambios relevantes de este proyecto se documentan en este archivo.
 
 ### Corregido
 
+- **v1.5.1 · H-05 y H-06**. Las preguntas respetan el cierre de las fichas. Las respuestas reactivan también fichas UTF-8 con BOM y se pueden reintentar si falla la escritura.
 - **T-ADV-0070**. El diagrama de orquestación muestra la prioridad de las revisiones pendientes al reanudar el bucle y los bloqueos que impiden cerrar la versión.
 - **T-ADV-0069**. El README aclara cuándo se confirma una entrega y cómo reanudar la revisión pendiente tras una ejecución individual.
 - **T-ADV-0068**. Las entregas individuales quedan pendientes de revisión independiente. El motor conserva cada dictamen y explica cómo resolver informes ausentes o asignados a otra ficha.
