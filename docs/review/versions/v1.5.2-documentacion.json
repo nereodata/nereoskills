@@ -1,0 +1,11 @@
+{
+  "version": "v1.5.2",
+  "base": "25ac90040ff808910e933e833944cf0d4183a943",
+  "huella": "61245f1d5ab2904bc934576486ef416f8a62a0da906804d58d220709832a7dac",
+  "alcance": "Contrasté el cambio B-ADV-0069 de v1.5.2 con las instrucciones de la CLI y de Telegram. Al preguntar, responder o restaurar el contenido tras un error, Adevv conserva el propietario y los permisos de la ficha. Siguen vigentes el bloqueo de fichas abiertas, la vuelta a planificación al responder, la protección de fichas cerradas y el reintento con el mismo Q-ID. Las guías no presuponen una escritura atómica de la ficha ni requieren cambios en los pasos de uso.",
+  "revisados": [
+    "README.md",
+    "docs/orquestacion.md"
+  ],
+  "correcciones": []
+}
