@@ -121,6 +121,19 @@ class EntregaTests(unittest.TestCase):
         motor.responder_pregunta(self.root, "123", "Q-0001 Sí")
         self.assertEqual(self.ejecutar(self.terminar), 0)
 
+    def test_respuesta_por_pregunta_o_ficha_ajena_conserva_el_bloqueo(self):
+        self.ficha.write_text(self.ficha.read_text(encoding="utf-8").replace("v1.3.11", "v1.4"), encoding="utf-8")
+        qid = motor.intervencion.solicitar(self.root, motor, self.iid, "¿Continuar?", "release/v1.4")
+        preguntas = self.root / motor.intervencion.ARCHIVO
+        antes = preguntas.read_bytes(), self.ficha.read_bytes()
+        for referencia in (qid, self.iid):
+            with self.subTest(referencia=referencia):
+                mensaje = motor.responder_pregunta(self.root, "cli", f"{referencia} Sí")
+                self.assertIn("no pertenece", mensaje)
+                self.assertEqual((preguntas.read_bytes(), self.ficha.read_bytes()), antes)
+                self.assertEqual(self.git("rev-parse", "HEAD"), self.inicial)
+                self.assertEqual(self.git("diff", "--cached", "--name-only"), "")
+
     def test_recupera_dentro_de_la_entrega_con_sesion_perfil_y_ediciones(self):
         perfil = {
             "harness": "codex",
@@ -176,6 +189,24 @@ class EntregaTests(unittest.TestCase):
         invocar.assert_called_once()
         self.assertEqual(self.git("rev-parse", "HEAD"), self.inicial)
         self.assertEqual(motor.frontmatter(self.ficha)["version"], "v1.4")
+
+    def test_no_reintenta_resolver_version_si_cambia_el_manifiesto(self):
+        cfg = self.root / "task_config.yaml"
+        ref = entrega.iniciar(self.root, self.rama)
+
+        def cambiar_version(*args, **kwargs):
+            cfg.write_text("project:\n  version: v1.4.0\n", encoding="utf-8")
+            return 124, {"sesion": "hilo-1"}, "timeout"
+
+        with (
+            patch.object(motor, "_invocar_con_reservas", side_effect=cambiar_version) as invocar,
+            patch.object(motor, "avisar"),
+            self.assertRaisesRegex(entrega.EntregaError, "versión activa v1.4"),
+        ):
+            motor._invocar_supervisado(self.root, "artemisa", "resolver-version", "v1.3.11", "resuelve", 1, ref=ref)
+        invocar.assert_called_once()
+        self.assertIn("v1.4.0", cfg.read_text(encoding="utf-8"))
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.inicial)
 
     def test_no_confirma_en_otra_rama(self):
         def editar(*args, **kwargs):
@@ -233,7 +264,14 @@ class EntregaTests(unittest.TestCase):
 
     def test_apertura_con_version_alineada_no_necesita_ediciones(self):
         self.git("branch", "-m", "main")
-        self.assertEqual(self.ejecutar(lambda *args: (0, {}, "Manifiestos alineados")), 0)
+        with (
+            patch.object(
+                motor, "_invocar_con_reservas", side_effect=[(124, {}, "timeout"), (0, {}, "Manifiestos alineados")]
+            ) as invocar,
+            patch.object(motor, "avisar"),
+        ):
+            self.assertEqual(motor.bucle(self.root, max_pasos=1, espera_max=0, reintentos_arnes=1), 0)
+        self.assertEqual(invocar.call_count, 2)
         self.assertEqual(self.git("branch", "--show-current"), self.rama)
         self.assertEqual(self.git("rev-parse", "HEAD"), self.inicial)
 

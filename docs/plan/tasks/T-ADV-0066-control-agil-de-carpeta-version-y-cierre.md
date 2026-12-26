@@ -9,7 +9,7 @@ depende_de: []
 origen: "Decisión de Iván del 25 de diciembre de 2026: reconstrucción simplificada desde 1.4.0"
 created_at: 2026-12-25
 updated_at: 2026-12-26
-status: in_progress
+status: completed
 ---
 
 # T-ADV-0066 · Control ágil de carpeta, versión y cierre
@@ -31,3 +31,9 @@ No se admite desarrollo distribuido, ejecución paralela en otras copias ni rama
 Artemisa unificó la comprobación de la carpeta principal, la rama, la versión y las fichas para el bucle, las órdenes individuales y el cierre. Las altas se numeran en la copia local. El control de inventario detecta fichas ausentes u ocultas mediante el índice y el árbol de HEAD. Los pendientes anteriores impiden avanzar de versión y las fichas futuras esperan. Se documentó `adevv comprobar` para revisar también cambios realizados fuera del bucle.
 
 Verificación con `adevv orquestar --verificar` en Windows y Python 3.12. La suite pasó con 226 pruebas descubiertas en 13,45 s frente a 214 en 14,34 s en la etiqueta `v1.4.0`. Ambas ejecuciones omitieron las dos pruebas exclusivas de POSIX. Sobre el mismo inventario y rama, ambos selectores eligieron esta ficha. La mediana de 11 consultas a `estado()` tras calentamiento fue de 121,37 ms frente a 125,55 ms en 1.4.0. Son mediciones locales. Pasaron también Ruff (formato y lint de los 13 archivos Python modificados) y la limpieza de instrucciones distribuibles.
+
+## Correcciones tras la revisión de Hades · 2026-12-26
+
+Artemisa reprodujo y corrigió los tres hallazgos del [dictamen](../../review/code_reviews/T-ADV-0066-code-review.md). El inventario contrasta las carpetas con la configuración de HEAD incluso al volver a las rutas predeterminadas. Una respuesta por ID de pregunta o de ficha valida la pertenencia antes de consumirla y solo confirma la ficha reactivada. Los reintentos comprueban también la versión solicitada y conservan las ediciones si deja de coincidir. La apertura desde `main` mantiene su propio control.
+
+Las tres regresiones fallaron antes de la corrección y pasaron después. Con `adevv orquestar --verificar` pasaron Ruff, la limpieza de instrucciones y la suite completa en 14,08 s (229 pruebas descubiertas, 2 omitidas por requerir POSIX). En la nueva medición sobre la misma copia, la mediana de 11 consultas a `estado()` fue de 183,88 ms frente a 130,64 ms en 1.4.0. El control de rutas añade una lectura de `HEAD:task_config.yaml` por inventario.

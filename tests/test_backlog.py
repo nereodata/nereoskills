@@ -194,6 +194,24 @@ class AltaTests(unittest.TestCase):
         self.escribir(self.root, "docs/plan/bugs/B-DEM-0001.md", "---\nid: B-DEM-0001\nversion: v1.3\n---\n")
         self.assertIn("Ficha oculta", motor.estado(self.root)[1])
 
+    def test_volver_a_rutas_predeterminadas_no_oculta_una_tarea_aunque_queden_bugs(self):
+        cfg = self.root / "task_config.yaml"
+        base = cfg.read_text(encoding="utf-8")
+        self.escribir(self.root, cfg, base + "levels:\n  master:\n    folders:\n      tasks: encargos/\n")
+        self.escribir(
+            self.root, "docs/plan/encargos/T-DEM-0007.md", "---\nid: T-DEM-0007\nversion: v1.3\nstatus: blocked\n---\n"
+        )
+        self.escribir(
+            self.root, "docs/plan/bugs/B-DEM-0001.md", "---\nid: B-DEM-0001\nversion: v1.3\nstatus: cancelled\n---\n"
+        )
+        self.git("add", ".")
+        self.git("commit", "-qm", "inventario personalizado")
+        self.assertIn("T-DEM-0007", backlog.avisos_version(self.root, "v1.3")[0])
+        self.escribir(self.root, cfg, base)
+        self.assertIn("carpetas del inventario", "\n".join(backlog.avisos_version(self.root, "v1.3")))
+        self.git("add", "task_config.yaml")
+        self.assertIn("carpetas del inventario", motor.estado(self.root)[1])
+
     def test_inventario_parcial_bloquea_seleccion_alta_y_cierre(self):
         ficha = self.preparar_version()
         ruta = ficha.relative_to(self.root).as_posix()

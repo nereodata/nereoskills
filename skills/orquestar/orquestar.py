@@ -1152,6 +1152,13 @@ def _restaurar_informe(ruta: Path, anterior: bytes | None) -> None:
         ruta.write_bytes(anterior)
 
 
+def _comprobar_objetivo(root, iid):
+    if vkey(iid):
+        inventario.comprobar_trabajo(root, version=iid)
+    else:
+        inventario.comprobar_trabajo(root, iid)
+
+
 def _invocar_supervisado(
     root, rol, paso, iid, mandato, reintentos, *, ref=None, informes=(), sesiones=None, prompt_reanudacion=None
 ):
@@ -1206,9 +1213,9 @@ def _invocar_supervisado(
 
         if ref:
             entrega.verificar_referencia(root, ref)
-        if (root / ".git").exists() and iid and not vkey(iid):
+        if (root / ".git").exists() and iid and paso != "start-version":
             try:
-                inventario.comprobar_trabajo(root, iid)
+                _comprobar_objetivo(root, iid)
             except (ValueError, OSError) as error:
                 raise entrega.EntregaError(str(error)) from error
         for ruta, anterior in informes:
@@ -1245,10 +1252,7 @@ def agente(root: Path, rol: str, prompt: str, reintentos_arnes=None) -> int:
         iid = match[0]
     try:
         if iid or rol == "artemisa" and (root / "task_config.yaml").is_file():
-            if vkey(iid):
-                inventario.comprobar_trabajo(root, version=iid)
-            else:
-                inventario.comprobar_trabajo(root, iid)
+            _comprobar_objetivo(root, iid)
         elif (root / ".git").exists():
             inventario.comprobar_principal(root)
     except (ValueError, OSError, entrega.EntregaError) as error:
@@ -1935,19 +1939,20 @@ def _proxy_motor():
 
 def responder_pregunta(root: Path, usuario: str, argumento: str, autorizados=None) -> str:
     qid, _, texto = (argumento or "").strip().partition(" ")
-    ok, msg = intervencion.responder(Path(root), _proxy_motor(), qid, texto, usuario=str(usuario))
-    if ok and (Path(root) / ".git").exists():
-        ficha = fichero_de(Path(root), qid)
-        if not ficha:
-            for it in backlog(Path(root)):
-                if it["id"] in msg:
-                    ficha = it["path"]
-                    break
-        if ficha:
-            subprocess.run(["git", "add", str(ficha.relative_to(root))], cwd=root, env=_git_env(), check=False)
-            subprocess.run(
-                ["git", "commit", "-qm", f"docs(plan): responder {qid}"], cwd=root, env=_git_env(), check=False
-            )
+
+    def confirmar(ficha):
+        ruta = str(ficha.relative_to(root))
+        subprocess.run(["git", "add", "--", ruta], cwd=root, env=_git_env(), check=False)
+        subprocess.run(
+            ["git", "commit", "--only", "-qm", f"docs(plan): responder {qid}", "--", ruta],
+            cwd=root,
+            env=_git_env(),
+            check=False,
+        )
+
+    _, msg = intervencion.responder(
+        Path(root), _proxy_motor(), qid, texto, usuario=str(usuario), al_reactivar=confirmar
+    )
     return msg
 
 

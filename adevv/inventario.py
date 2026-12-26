@@ -107,9 +107,8 @@ def _visibles(root, carpetas):
             configurada = marca == "H"
         else:
             visibles.add(path)
-    # Si el plan parece vacío o usa rutas personalizadas, comprobar que no se ha
-    # ocultado el inventario redirigiendo sus carpetas en la configuración local.
-    if configurada and (not visibles or set(carpetas) != set(carpetas_maestras(root, {}))):
+    # Una carpeta puede seguir visible aunque la otra haya vuelto a su ruta por defecto.
+    if configurada:
         anterior = load_yaml(entrega._git(root, "show", "HEAD:task_config.yaml").decode("utf-8")) or {}
         if set(carpetas_maestras(root, anterior)) != set(carpetas):
             raise ValueError("Han cambiado las carpetas del inventario. Revisa task_config.yaml antes de continuar.")

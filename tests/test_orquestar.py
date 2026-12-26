@@ -813,20 +813,28 @@ class OrquestadorLigeroTests(unittest.TestCase):
         self.assertFalse(motor.pide_humano("```\npara: humano\n```\n"))
 
     def test_preguntas_y_respuestas_humanas(self):
-        self.tarea("T-DEM-0001", "in_progress")
+        ficha = self.tarea("T-DEM-0001", "in_progress")
+        self.iniciar_git("release/v0.1")
         qid = motor.intervencion.solicitar(self.root, motor, "T-DEM-0001", "¿Usamos SQLite o Postgres?", "release/v0.1")
         self.assertEqual(qid, "Q-0001")
         self.assertEqual(motor.frontmatter(motor.fichero_de(self.root, "T-DEM-0001"))["status"], "blocked")
         self.assertIn("Q-0001", motor.intervencion.consulta(self.root))
 
+        self.escribir("ajeno.txt", "cambio previo")
+        self.git("add", "ajeno.txt")
         msg = motor.responder_pregunta(self.root, "123", "Q-0001 SQLite")
         self.assertIn("vuelve a planned", msg)
         self.assertEqual(motor.frontmatter(motor.fichero_de(self.root, "T-DEM-0001"))["status"], "planned")
+        self.assertEqual(self.git("diff", "--name-only", "HEAD^", "HEAD"), ficha.relative_to(self.root).as_posix())
+        self.assertEqual(self.git("diff", "--cached", "--name-only"), "ajeno.txt")
         # Idempotencia al repetir respuesta
+        anterior = self.git("rev-parse", "HEAD")
         self.assertIn("ya estaba respondida", motor.responder_pregunta(self.root, "123", "Q-0001 SQLite"))
+        self.assertEqual(self.git("rev-parse", "HEAD"), anterior)
 
     def test_preguntas_legacy_con_tarea_id_son_retrocompatibles(self):
         self.tarea("T-AFN-0006", "blocked")
+        self.iniciar_git("release/v0.1")
         (self.root / "orquestar_preguntas.json").write_text(
             json.dumps(
                 [

@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 
+from adevv import entrega, inventario
 from adevv.registro_metricas import bloqueo
 from adevv.revisiones import clave_version, nombre_version
 from adevv.store import write_json_atomic
@@ -115,7 +116,9 @@ def respuestas_para(root: Path, iid: str) -> list[dict]:
     return [dict(f) for f in _cargar(Path(root)) if _item_id(f) == iid and f.get("estado") == "respondida"]
 
 
-def responder(root: Path, motor, referencia: str, respuesta: str, usuario: str = "") -> tuple[bool, str]:
+def responder(
+    root: Path, motor, referencia: str, respuesta: str, usuario: str = "", *, al_reactivar=None
+) -> tuple[bool, str]:
     """Registra la respuesta a Q-XXXX (o ID de tarea con única pregunta) y desbloquea la ficha."""
     root = Path(root)
     ref = (referencia or "").strip()
@@ -125,9 +128,7 @@ def responder(root: Path, motor, referencia: str, respuesta: str, usuario: str =
 
     with bloqueo(root):
         filas = _cargar(root)
-        candidatas = [
-            f for f in filas if f.get("estado") == "pendiente" and (f.get("id") == ref or _item_id(f) == ref)
-        ]
+        candidatas = [f for f in filas if f.get("estado") == "pendiente" and (f.get("id") == ref or _item_id(f) == ref)]
         if len(candidatas) > 1:
             ids = ", ".join(f["id"] for f in candidatas)
             return False, f"Hay varias preguntas pendientes para {ref} ({ids}); indica el Q-ID exacto."
@@ -148,20 +149,28 @@ def responder(root: Path, motor, referencia: str, respuesta: str, usuario: str =
             return False, f"No existe pregunta pendiente con referencia {ref}."
 
         objetivo = candidatas[0]
+        iid = _item_id(objetivo)
+        try:
+            ficha = motor.fichero_de(root, iid)
+            if ficha or iid.startswith(("T-", "B-")):
+                inventario.comprobar_trabajo(root, iid)
+        except (ValueError, OSError, entrega.EntregaError) as error:
+            return False, f"{objetivo['id']} sigue pendiente. {error}"
+
         objetivo["estado"] = "respondida"
         objetivo["respuesta"] = texto_resp
         objetivo["respondida_por"] = str(usuario)
         objetivo["respondida_en"] = datetime.now().isoformat(timespec="seconds")
         _guardar(root, filas)
 
-        iid = _item_id(objetivo)
-        ficha = motor.fichero_de(root, iid)
-        if ficha and ficha.is_file():
-            _actualizar_estado_ficha(
-                ficha,
-                "planned",
-                None,
-                f"### Respuesta humana ({objetivo['id']})\n{texto_resp}",
-            )
-            return True, f"Respuesta registrada en {objetivo['id']}; {iid} vuelve a planned."
-    return True, f"Respuesta registrada en {objetivo['id']} para {iid}."
+        if not ficha:
+            return True, f"Respuesta registrada en {objetivo['id']} para {iid}."
+        _actualizar_estado_ficha(
+            ficha,
+            "planned",
+            None,
+            f"### Respuesta humana ({objetivo['id']})\n{texto_resp}",
+        )
+    if al_reactivar:
+        al_reactivar(ficha)
+    return True, f"Respuesta registrada en {objetivo['id']}; {iid} vuelve a planned."
