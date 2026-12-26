@@ -40,7 +40,12 @@ def _cargar(root: Path) -> list[dict]:
             not isinstance(fila, dict)
             or not all(isinstance(s, str) and s.strip() for s in (fila.get("id"), _item_id(fila), fila.get("pregunta")))
             or fila["id"] in ids
-            or fila.get("estado") not in ("pendiente", "respondida")
+            or fila.get("estado") not in ("pendiente", "respondida", "incorporada")
+            # Estado histórico: la respuesta ya se aplicó, no es una pregunta ni una aprobación activa.
+            or (
+                fila["estado"] == "incorporada"
+                and (fila.get("accion") or not isinstance(fila.get("respuesta"), str) or not fila["respuesta"].strip())
+            )
             or (fila["estado"] == "pendiente" and fila.get("respuesta"))
             or ("accion" in fila and not isinstance(fila["accion"], str))
             or (fila.get("accion") and fila["estado"] == "respondida" and fila.get("respuesta") not in ("sí", "no"))
@@ -119,7 +124,7 @@ def _contestar(fila, respuesta, usuario):
 
 def _buscar_aprobacion(filas, iid, accion):
     for fila in reversed(filas):
-        if _item_id(fila) != iid:
+        if _item_id(fila) != iid or fila.get("estado") == "incorporada":
             continue
         anterior = fila.get("accion", "")
         if anterior == accion:

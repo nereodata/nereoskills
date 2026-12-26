@@ -912,6 +912,45 @@ class OrquestadorLigeroTests(unittest.TestCase):
         self.assertIn("T-AFN-0006 vuelve a planned", msg)
         self.assertEqual(motor.frontmatter(motor.fichero_de(self.root, "T-AFN-0006"))["status"], "planned")
 
+    def test_preguntas_incorporadas_legacy_se_conservan_sin_reutilizarlas(self):
+        iid = "T-DEM-0001"
+        legacy = [
+            {
+                "id": "Q-DEM-0001",
+                "tarea_id": iid,
+                "pregunta": "¿Cómo proceder?",
+                "estado": "incorporada",
+                "respuesta": "Resuelto",
+            },
+            {"id": "Q-DEM-0002", "item_id": iid, "pregunta": "¿Continuar?", "estado": "incorporada", "respuesta": "sí"},
+        ]
+        registro = self.root / motor.intervencion.ARCHIVO
+        original = json.dumps(legacy, ensure_ascii=False, indent=2).encode("utf-8")
+        registro.write_bytes(original)
+        self.assertEqual(motor.intervencion._cargar(self.root), legacy)
+        self.assertEqual(motor.intervencion.consulta(self.root), "No hay preguntas humanas pendientes.")
+        self.assertIsNone(motor.intervencion.pendiente_para(self.root, iid))
+        self.assertEqual(motor.intervencion.respuestas_para(self.root, iid), [])
+        self.assertIsNone(motor.intervencion._buscar_aprobacion(legacy, iid, ""))
+        self.assertEqual(registro.read_bytes(), original)
+        nueva, pendiente = motor.intervencion.aprobacion(self.root, iid, "publicar")
+        self.assertTrue(pendiente)
+        self.assertEqual(nueva["id"], "Q-0003")
+        self.assertEqual(motor.intervencion._cargar(self.root)[:2], legacy)
+
+        for invalida in (
+            [*legacy, legacy[0]],
+            [{**legacy[0], "respuesta": "  "}],
+            [{**legacy[0], "respuesta": None}],
+            [{**legacy[0], "accion": "publicar"}],
+        ):
+            with self.subTest(invalida=invalida):
+                datos = json.dumps(invalida).encode("utf-8")
+                registro.write_bytes(datos)
+                with self.assertRaises(motor.intervencion.RegistroError):
+                    motor.intervencion._cargar(self.root)
+                self.assertEqual(registro.read_bytes(), datos)
+
     def test_supervisa_cada_quince_minutos_y_continua_una_hora_con_avances_en_disco(self):
         reloj = Mock()
         reloj.monotonic.return_value = 0
