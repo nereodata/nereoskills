@@ -1,0 +1,11 @@
+{
+  "version": "v1.5",
+  "base": "c6af3338f8e3a034a7f416fa52097b205a02e89f",
+  "huella": "ff84f85b6e7cd4cc81afecb7089c657e46ecdd4cc2427c483e9d4969d1d7230d",
+  "alcance": "Revisión directa de README y docs/orquestacion.md frente a los dos arreglos, modos de reanudación, decisión excepcional y avisos. README actualizado para reflejar trabajo secuencial y contexto independiente; documentación de orquestación describe el umbral, las tres decisiones y continuidad. Sin otras correcciones pendientes.",
+  "revisados": [
+    "README.md",
+    "docs/orquestacion.md"
+  ],
+  "correcciones": []
+}
