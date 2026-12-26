@@ -1,21 +1,19 @@
-**Veredicto:** RECHAZADO
-Producto revisado: b17eb8c5cfe4702abb2e1ed02e9c9a3a54bf1208d9cb003c37bcc4362688e8dd
-Fecha: 2026-12-26T22:46:41.462506+01:00
+**Veredicto:** APROBADO
+Producto revisado: 2474d749f38be450ddb31bae8d45713e589157408e24ecda2072d9acd8d468f9
+Fecha: 2026-12-26T22:55:23.814809+01:00
 Ficha: B-ADV-0071
-Commit revisado: f8a010e23d4922bee982b76b0346c1eea87c0f2f
+Commit revisado: f146b117c23118c50ef1afa92e07a31e7e895eb2
 
-Revisé el diff desde `6340f0a` frente a la ficha y `PROJECT.md`. La regla limita su aplicación a proyectos con `task_config.yaml`, separa alta y desarrollo y exige comprobar la ficha al retomar el trabajo. La corrección de `4dceaf7` resuelve los dos hallazgos previos en la ruta documentada de migración. Las huellas sobreviven a la reescritura del inventario antiguo y el README exige actualizar también el ejecutable y completar la instalación sin bucles.
+Revisé el diff desde `f8a010e` frente a la ficha, `PROJECT.md` y los dos hallazgos de la ronda anterior. No existe un informe de replanteamiento. Se mantienen las conclusiones previas sobre la migración de la CLI y las reglas de alta, desarrollo y autorización.
+
+**Ambos hallazgos quedan resueltos.** Con la CLI candidata, los árboles de `HEAD` y `v1.5.2`, perfiles temporales y el catálogo y los procesos simulados, comprobé que `adevv actualizar 1.5.2` retiró los bloques intactos en los tres arneses, conservó el texto personal y restauró la skill `commit` con aprobación. Los tres destinos quedaron sincronizados. Al alternar dos perfiles de Codex con el mismo `ADEVV_HOME`, cada uno retiró su bloque sin conflictos en `AGENTS.md`. Las huellas de las reglas se guardan por ruta normalizada.
+
+Las pruebas añadidas cubren la vuelta aplazada, los bloques editados incluso con `--forzar`, el cambio de archivo preferente en Codex, la migración de huellas por nombre y la actualización independiente de la plantilla en dos perfiles.
 
 ## Hallazgos
 
-### 🟠 ALTA · Volver a 1.5.2 deja instrucciones contradictorias sobre la aprobación del commit · para: desarrollador
+### 🟡 MEDIA · El inventario de skills y agentes sigue compartido entre perfiles · destino: registrar
 
-Con la CLI candidata, los árboles de `HEAD` y `v1.5.2` y tres perfiles temporales ejecuté `adevv instalar`, `adevv actualizar 1.5.2`, `adevv instalar` y `adevv --version`. Simulé el catálogo y la ausencia de bucles. Las cuatro órdenes terminaron con código 0. La segunda instalación indicó «sin cambios» y los tres destinos figuraban como sincronizados con 1.5.2.
+Al volver a 1.5.2 desde el primer perfil y ejecutar `adevv instalar` en el segundo, la CLI avisó de cuatro conflictos en archivos intactos. El segundo perfil conservó la skill `commit` de 1.5.3 y los adaptadores de Clio, Cronos y Hades. Aunque se retiró la regla global, esa copia de la skill aún indica hacer el commit sin pedir aprobación.
 
-En los tres perfiles, la skill `commit` de 1.5.2 volvió a exigir aprobación, pero `AGENTS.md`, `CLAUDE.md` y `GEMINI.md` conservaron la orden de hacer el commit sin pedirla (`adevv/reglas_globales.md:11`). El agente puede así omitir la aprobación que exige la versión elegida. El sincronizador entrante de 1.5.2 desconoce el bloque (`adevv/updater.py:398-410`) y la CLI nueva lo ignora cuando la versión activa carece de plantilla (`adevv/sync.py:346-354`).
-
-Al volver a una versión sin plantilla, retirar solo el bloque gestionado cuya huella coincida, conservar las instrucciones personales y señalar los conflictos si se editó el bloque. Cubrir la vuelta a 1.5.2 y comprobar el contenido y el estado de los tres destinos.
-
-### 🟡 MEDIA · Dos perfiles del mismo arnés comparten la huella de la regla · destino: registrar
-
-Con un mismo `ADEVV_HOME` instalé la misma plantilla en dos directorios `CODEX_HOME` distintos. Tras cambiar la plantilla de prueba, el primer perfil se actualizó y el segundo quedó `INCOMPLETO` por conflicto en `AGENTS.md`, aunque su bloque seguía intacto. El registro usa solo el arnés y el nombre del archivo (`adevv/sync.py:343-351,561-563`). Al sobrescribir la huella del primer perfil, se pierde la referencia que necesita el segundo. Conviene distinguir las rutas de los perfiles al consultar y guardar las huellas.
+El inventario general se identifica solo por arnés y ruta relativa (`adevv/sync.py:369,419,605`). Al sincronizar el primer perfil se sustituyen las huellas que necesita el segundo. Reproduje el mismo problema en los tres adaptadores al pasar de 1.5.2 a 1.5.1 con los sincronizadores de esas etiquetas. Es un defecto previo del inventario general que la CLI comunica como conflicto. Corresponde tratarlo por separado de la sincronización de reglas de esta ficha.
