@@ -1,8 +1,8 @@
 {
   "version": "v1.5.1",
   "base": "e2baf2bb35e42e81541bd2386f57e42721f56a48",
-  "huella": "cc9a9099c03fa4c18210ed5253c696fc2bd279e8c27ca3e034edcc3903f73112",
-  "alcance": "Contrasté las dos guías con el parche de v1.5.1 y sus pruebas. Comprobé los controles de carpeta, rama, versión e inventario, los avisos sobre cambios de comportamiento y las aprobaciones por chat o Telegram. El README distingue la implementación del commit local y de la revisión independiente. La guía explica las exenciones N/A y la conservación de dictámenes. Su diagrama muestra que, al reanudar el bucle, se revisan primero las entregas pendientes y que los bloqueos impiden el cierre.",
+  "huella": "98af396f716dc70b3fec63741c3e22e6056e3739810bbf0e0fec1a6a7bd587be",
+  "alcance": "Contrasté el README y la guía de orquestación con el parche de v1.5.1 y sus pruebas. Comprobé los controles de carpeta, rama, versión e inventario, los avisos y las aprobaciones por chat o Telegram. El README explica que las preguntas y respuestas respetan las fichas cerradas y que, si falla la escritura al reactivar una ficha, se puede reintentar con el mismo Q-ID. Ambas guías distinguen la entrega local de la revisión independiente. La guía detalla las exenciones N/A, la conservación de dictámenes y los bloqueos que impiden cerrar la versión.",
   "revisados": [
     "README.md",
     "docs/orquestacion.md"
