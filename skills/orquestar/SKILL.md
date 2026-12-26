@@ -21,6 +21,10 @@ description: Lleva un producto de la idea a su última tarea sin parar. Invocada
 - Los agentes se turnan en la única carpeta principal y rama activa. Deja en espera cualquier petición de trabajo paralelo.
 
 ## Supervisión y recuperación
+Una ficha `completed` tiene la implementación terminada. Tras una entrega individual, consulta `adevv orquestar --estado` y confirma las ediciones locales antes de reanudar el bucle para que Hades haga la revisión pendiente. Consulta `adevv fichas-pendientes <versión>` para ver qué impide el cierre.
+
+Conserva los dictámenes y su historial. La limpieza es manual. Solo ante una petición o incidencia concreta, localiza la ficha y sus informes por ID, compara la referencia revisada y recupera lo que falte sin sobrescribir trabajo local.
+
 El bucle y `--agente` revisan el progreso cada 15 minutos. El supervisor compara el contenido del producto y del informe de revisión con los estados anteriores y reconoce operaciones nuevas del arnés. Los latidos, los identificadores y las repeticiones por sí solos no acreditan avance. Cada diagnóstico y su decisión quedan registrados en `orquestar_metricas.jsonl`.
 
 No hay un límite total por defecto. Puedes fijar `timeout_s` para imponerlo. El umbral de silencio `inactividad_s` es de 900 segundos. Los cambios en disco también cuentan como progreso durante el silencio.

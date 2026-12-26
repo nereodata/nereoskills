@@ -140,6 +140,19 @@ class RevisionesReleaseTests(unittest.TestCase):
         self.assertFalse(motor.revisada(self.root, "B-ADV-0100"))
         self.assertNotEqual(self.preflight().returncode, 0)
 
+    def test_informe_de_otra_ficha_explica_el_conflicto_sin_modificarlo(self):
+        self.report("**Veredicto:** APROBADO\nProducto revisado: " + "a" * 64 + "\nFicha: T-ADV-0200\n")
+        antes = self.snapshot()
+        resultado = self.preflight()
+        self.assertNotEqual(resultado.returncode, 0)
+        self.assertIn("B-ADV-0100: el informe corresponde a T-ADV-0200", resultado.stdout)
+        self.assertIn("comprueba la ruta", resultado.stdout)
+        with patch.object(motor, "git", return_value="hotfix/v1.1.2"):
+            estado, motivo = motor.estado(self.root, "docs")
+        self.assertEqual(estado, "PARAR")
+        self.assertIn("comprueba la ruta", motivo)
+        self.assertEqual(self.snapshot(), antes)
+
     def test_publicar_sin_revision_no_llega_a_git_ni_etiqueta(self):
         with patch.object(release_tools, "_ejecutar") as run:
             with self.assertRaisesRegex(release_tools.ReleaseValidationError, "B-ADV-0100"):

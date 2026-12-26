@@ -1,5 +1,6 @@
 """Permisos de los lanzadores y entregas sobre repositorios Git locales."""
 
+import io
 import json
 import os
 from pathlib import Path
@@ -69,6 +70,63 @@ class EntregaTests(unittest.TestCase):
         self.assertEqual(self.git("show", "HEAD:archivo [1].txt"), "listo")
         self.assertEqual(self.git("status", "--porcelain"), "")
         self.assertEqual(motor.leer_metricas(self.root)[-1]["commit"], self.git("rev-parse", "HEAD"))
+        informe = self.root / f"docs/review/code_reviews/{self.iid}-code-review.md"
+        self.assertIn("N/A", informe.read_text(encoding="utf-8"))
+        self.assertEqual(motor.estado(self.root)[1], "revisar-version")
+
+    def test_entrega_individual_separa_implementacion_y_dictamen_sin_rastrear_historial(self):
+        informe = self.root / f"docs/review/code_reviews/{self.iid}-code-review.md"
+        salida = io.StringIO()
+
+        def implementar(*args, **kwargs):
+            motor.intervencion._actualizar_estado_ficha(self.ficha, "completed")
+            (self.root / "orchestration.json").write_text("{}\n", encoding="utf-8")
+            return 0, {}, "**Veredicto:** APROBADO"
+
+        with (
+            patch.dict(os.environ, ORQUESTAR_ID="", ORQUESTAR_PASO="manual"),
+            patch.object(motor, "_invocar_con_reservas", side_effect=implementar) as invocar,
+            patch("sys.stdout", salida),
+        ):
+            self.assertEqual(motor.agente(self.root, "artemisa", f"Resuelve {self.iid}"), 0)
+            self.assertIn("revisión pendiente", salida.getvalue())
+            self.assertNotIn("veredicto", motor.leer_metricas(self.root)[-1])
+            self.assertFalse(informe.exists())
+            self.assertEqual(motor.estado(self.root)[1:3], ("revisar-tarea", self.iid))
+            self.assertIn("informe ausente", motor.altas_backlog.avisos_version(self.root, "v1.3.11")[0])
+
+            def autoaprobar(*args, **kwargs):
+                informe.parent.mkdir(parents=True, exist_ok=True)
+                informe.write_text("**Veredicto:** APROBADO\n", encoding="utf-8")
+                return 0, {}, "Listo"
+
+            invocar.side_effect = autoaprobar
+            self.assertEqual(motor.agente(self.root, "artemisa", self.iid), 1)
+            self.assertFalse(informe.exists())
+            (pendiente,) = informe.parent.glob("*.pendiente")
+            self.assertIn(b"APROBADO", pendiente.read_bytes())
+            self.assertEqual(motor.estado(self.root)[1], "revisar-tarea")
+            invocar.side_effect = None
+            invocar.return_value = (0, {}, "**Veredicto:** RECHAZADO\nFalta una prueba.")
+            self.assertEqual(motor.agente(self.root, "hades", self.iid), 0)
+            self.assertEqual(motor.estado(self.root)[1:3], ("task-dev", self.iid))
+            rechazo = informe.read_bytes()
+            invocar.side_effect = implementar
+            self.assertEqual(motor.agente(self.root, "artemisa", self.iid), 0)
+            self.assertEqual(motor.estado(self.root)[1], "revisar-tarea")
+            invocar.side_effect = None
+            invocar.return_value = (0, {}, "**Veredicto:** APROBADO\nPruebas verificadas.")
+            self.assertEqual(motor.agente(self.root, "hades", f"Revisa {self.iid}"), 0)
+        (historico,) = (informe.parent / "historial").glob("*.md")
+        self.assertEqual(historico.read_bytes(), rechazo)
+        aprobado = informe.read_bytes()
+        self.assertIn(f"Ficha: {self.iid}".encode(), aprobado)
+        motor.intervencion._actualizar_estado_ficha(self.ficha, "completed", nota="Ajuste administrativo")
+        (self.root / "otro.txt").write_text("otra entrega\n", encoding="utf-8")
+        self.assertEqual(motor.estado(self.root)[1], "revisar-version")
+        self.assertEqual(informe.read_bytes(), aprobado)
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.inicial)
+        self.assertEqual(self.git("diff", "--cached", "--name-only"), "")
 
     def test_cambios_previos_no_se_incluyen_ni_se_lanza_el_agente(self):
         (self.root / "mio").write_text("usuario", encoding="utf-8")

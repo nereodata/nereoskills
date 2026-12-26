@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from adevv import contexto_ejecucion, entrega, inventario
+from adevv import entrega, inventario
 from adevv.inventario import carpetas_maestras, clave_version, nombre_version as nombre_version
 from adevv.registro_metricas import bloqueo, leer_registros
 from adevv.yaml_lite import load_yaml
@@ -255,7 +255,14 @@ def extraer_hallazgos_version(texto: str) -> list[dict]:
     return hallazgos
 
 
-def motivo_informe(path):
+def _ficha_declarada(texto):
+    for linea in texto.splitlines()[:6]:
+        if m := re.fullmatch(r"Ficha:\s*([TB]-[A-Z0-9-]+-\d+)\s*", linea):
+            return m[1]
+    return None
+
+
+def motivo_informe(path, *, iid=None):
     """Valida el veredicto formal de un informe de revisión."""
     try:
         texto = Path(path).read_text(encoding="utf-8")
@@ -263,6 +270,8 @@ def motivo_informe(path):
         return "informe ausente"
     except (OSError, UnicodeError):
         return "informe ilegible"
+    if iid and (otra := _ficha_declarada(texto)) and otra != iid:
+        return f"el informe corresponde a {otra}"
     veredicto, _ = declaracion(texto)
     if veredicto == "APROBADO":
         return ""
@@ -279,63 +288,50 @@ def motivo_informe(path):
     return "informe sin veredicto formal"
 
 
-def _archivos_cambiados_item(root: Path, iid: str, ficha: Path | None) -> list[str]:
-    if not (root / ".git").exists():
+def archivar_informe(root: Path, informe: Path, anterior: bytes | None) -> list[Path]:
+    """Conserva la ronda anterior sin mezclarla con el dictamen que lee el selector."""
+    if anterior is None:
         return []
-    try:
-        commits = []
-        if ficha and ficha.exists():
-            c_ficha = subprocess.check_output(
-                [
-                    "git",
-                    "log",
-                    "-1",
-                    "--format=%H",
-                    "-G",
-                    r"^status:\s*['\"]?completed",
-                    "--",
-                    ficha.relative_to(root).as_posix(),
-                ],
-                cwd=root,
-                env=_git_env(),
-                text=True,
-                stderr=subprocess.DEVNULL,
-            ).strip()
-            if c_ficha:
-                commits.append(c_ficha)
-        c_grep = subprocess.check_output(
-            ["git", "log", "--format=%H", "-F", f"--grep={iid}"],
-            cwd=root,
-            env=_git_env(),
-            text=True,
-            stderr=subprocess.DEVNULL,
-        ).splitlines()
-        commits.extend(c.strip() for c in c_grep if c.strip() and c.strip() not in commits)
-        if not commits:
-            return []
-        salida = subprocess.check_output(
-            ["git", "diff-tree", "--no-commit-id", "--name-only", "-r", *commits],
-            cwd=root,
-            env=_git_env(),
-            text=True,
-            stderr=subprocess.DEVNULL,
-        )
-        excl = _rutas_excluidas(root)
-        return sorted({r.strip() for r in salida.splitlines() if r.strip() and not r.strip().startswith(excl)})
-    except (OSError, subprocess.CalledProcessError, ValueError):
-        return []
+    fecha = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    copia = informe.parent / "historial" / f"{informe.stem}-{fecha}.md"
+    entrega.comprobar_ruta(root, copia)
+    copia.parent.mkdir(parents=True, exist_ok=True)
+    with copia.open("xb") as archivo:
+        archivo.write(anterior)
+    return [copia]
 
 
-def motivo_revision(root, iid, ficha=None, carpetas=None):
+def sellar_informe(root, informe, iid, anterior, *, ronda=None, commit=None):
+    """Sella el producto observado, también si la revisión individual aún no tiene commit."""
+    texto = informe.read_text(encoding="utf-8")
+    veredicto, _ = declaracion(texto)
+    if not veredicto:
+        return "", []
+    if iid and (otra := _ficha_declarada(texto)) and otra != iid:
+        raise entrega.EntregaError(f"{iid}: el informe corresponde a {otra}. Comprueba la ruta del dictamen.")
+    historico = archivar_informe(root, informe, anterior)
+    lineas = texto.splitlines()
+    sellos = [f"Producto revisado: {huella_producto(root)}", f"Fecha: {datetime.now().astimezone().isoformat()}"]
+    if iid:
+        sellos.append(f"Ficha: {iid}")
+    if commit:
+        sellos.append(f"Commit revisado: {commit}")
+    if ronda:
+        sellos.append(f"Reparación de suite: {ronda}")
+    while len(lineas) > 1 and lineas[1].startswith(
+        ("Producto revisado:", "Fecha:", "Ficha:", "Commit revisado:", "Reparación de suite:")
+    ):
+        lineas.pop(1)
+    lineas[1:1] = sellos
+    informe.write_text("\n".join(lineas) + "\n", encoding="utf-8")
+    return veredicto, historico
+
+
+def motivo_revision(root, iid, ficha=None, carpetas=None, *, datos=None):
     """Devuelve '' si la revisión del ítem está aprobada o exenta por no tocar superficies críticas."""
     root = Path(root)
     informe = root / "docs" / "review" / "code_reviews" / f"{iid}-code-review.md"
-    if not informe.is_file():
-        cambiados = _archivos_cambiados_item(root, iid, Path(ficha) if ficha else None)
-        if cambiados and not contexto_ejecucion.toca_superficie_critica(root, cambiados):
-            return ""
-        return "informe ausente"
-    motivo = motivo_informe(informe)
+    motivo = motivo_informe(informe, iid=iid)
     if motivo == "informe rechazado":
         # Un evaluador independiente puede cerrar el ciclo sin borrar el dictamen de Hades.
         evaluacion = informe.with_name(f"{iid}-replanteamiento.md")
@@ -343,20 +339,18 @@ def motivo_revision(root, iid, ficha=None, carpetas=None):
             sello = "Dictamen Hades: " + hashlib.sha256(informe.read_text(encoding="utf-8").encode()).hexdigest()
             if sello in evaluacion.read_text(encoding="utf-8").splitlines()[:4]:
                 motivo, informe = "", evaluacion
-    if not motivo and ficha and _es_recuperacion_suite(Path(ficha)):
-        _, huella_revisada = declaracion(informe.read_text(encoding="utf-8"))
-        if huella_revisada != huella_producto(root, carpetas=carpetas):
-            return "informe desactualizado para la última reparación de la suite"
+    if not motivo and ficha:
+        if datos is None:
+            datos = inventario.frontmatter(Path(ficha)) if Path(ficha).is_file() else {}
+        ronda = datos.get("suite_ronda")
+        if ronda and not revisa_reparacion(informe, ronda):
+            return "falta revisar la última reparación de la suite"
     return motivo
 
 
-def _es_recuperacion_suite(ficha: Path) -> bool:
-    """Reconoce fichas de suite gestionadas por el motor actual."""
-    if not ficha.is_file():
-        return False
-    texto = ficha.read_text(encoding="utf-8", errors="replace")
-    cabecera = re.match(r"^---\s*\n(.*?)\n---", texto, re.S)
-    return bool(cabecera and (load_yaml(cabecera[1]) or {}).get("suite_huella_fallo"))
+def revisa_reparacion(informe, ronda):
+    """Solo un nuevo fallo real de cierre abre otra ronda de reparación."""
+    return f"Reparación de suite: {ronda}" in informe.read_text(encoding="utf-8").splitlines()[:6]
 
 
 def diagnostico_revision(root, iid, ficha=None, carpetas=None):
@@ -370,7 +364,10 @@ def diagnostico_revision(root, iid, ficha=None, carpetas=None):
             ultimo = dato
     if ultimo and (ultimo.get("sin_cuota") or ultimo.get("cuota_espera_s")):
         motivo += "; Hades sin cuota: recuperar disponibilidad de Hades"
-    return f"{iid}: {motivo}; obtener revisión con revisar-tarea y volver a validar el cierre."
+    accion = "Corrige los hallazgos. " if motivo.startswith("informe rechazado") else ""
+    if motivo.startswith("el informe corresponde"):
+        accion = "Conserva ambos trabajos y comprueba la ruta del dictamen. "
+    return f"{iid}: {motivo}. {accion}Reanuda revisar-tarea con adevv orquestar y vuelve a validar el cierre."
 
 
 def pendientes_cierre(root, version, cfg=None, *, apertura=False):

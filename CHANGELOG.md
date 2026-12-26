@@ -10,6 +10,7 @@ Todos los cambios relevantes de este proyecto se documentan en este archivo.
 
 ### Corregido
 
+- **T-ADV-0068**. Las entregas individuales quedan pendientes de revisión independiente. El motor conserva cada dictamen y explica cómo resolver informes ausentes o asignados a otra ficha.
 - **T-ADV-0066**. El bucle y las órdenes individuales comprueban la carpeta principal, la rama y la versión de la ficha. El cierre detecta inventarios incompletos y pendientes de versiones anteriores.
 
 ## [1.5.0] - 2026-12-26

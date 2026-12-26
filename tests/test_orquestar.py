@@ -241,6 +241,11 @@ class OrquestadorLigeroTests(unittest.TestCase):
             lanzar.side_effect = revisar
             self.assertEqual(motor.agente(self.root, "hades", "revisa"), 0)
             self.assertEqual(motor.leer_metricas(self.root)[-1]["veredicto"], "RECHAZADO")
+            rechazo = informe.read_text(encoding="utf-8")
+            self.assertIn("**Veredicto:** RECHAZADO", rechazo)
+            self.assertIn(f"Ficha: {iid}", rechazo)
+            self.assertIn("Fecha: ", rechazo)
+            self.assertIn(f"Producto revisado: {motor.huella_producto(self.root)}", rechazo)
 
             def intento_fallido(*args, **kwargs):
                 informe.write_text("**Veredicto:** APROBADO\n", encoding="utf-8")
@@ -248,7 +253,7 @@ class OrquestadorLigeroTests(unittest.TestCase):
 
             lanzar.side_effect = intento_fallido
             self.assertEqual(motor.agente(self.root, "hades", "revisa"), 1)
-            self.assertEqual(informe.read_text(encoding="utf-8"), "**Veredicto:** RECHAZADO\n")
+            self.assertEqual(informe.read_text(encoding="utf-8"), rechazo)
             informe.unlink()
             self.assertEqual(motor.agente(self.root, "hades", "revisa"), 1)
             self.assertFalse(informe.exists())
@@ -464,6 +469,8 @@ class OrquestadorLigeroTests(unittest.TestCase):
             f"Producto revisado: {motor.huella_producto(self.root)}", revision_version.read_text(encoding="utf-8")
         )
         self.assertEqual([llamada.args[1] for llamada in avisar.call_args_list], ["version"])
+        self.escribir("otra-tarea.txt", "Cambio posterior\n")
+        self.assertIn("terminada", motor.estado(self.root)[1])
 
     def test_suite_roja_reabre_mismo_bug_escala_y_limita_intentos_entre_lanzamientos(self):
         self.tarea("T-DEM-0001", "completed")
@@ -702,7 +709,13 @@ class OrquestadorLigeroTests(unittest.TestCase):
             patch.object(motor, "avisar"),
         ):
             self.assertEqual(motor.bucle(self.root, max_pasos=2, espera_max=0), 0)
+            informe = self.root / "docs/review/code_reviews/T-DEM-0001-code-review.md"
+            rechazo = informe.read_bytes()
             self.assertEqual(motor.bucle(self.root, espera_max=0), 0)
+        (archivo,) = (informe.parent / "historial").glob("T-DEM-0001-*.md")
+        self.assertEqual(archivo.read_bytes(), rechazo)
+        self.assertIn(b"RECHAZADO", rechazo)
+        self.assertIn(b"APROBADO", informe.read_bytes())
         self.assertEqual(
             llamadas[:6],
             [
