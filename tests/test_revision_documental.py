@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from adevv import release_tools, revision_documental
+from adevv import release_tools, revision_documental, revisiones
 from tests.test_orquestar import motor
 
 
@@ -169,15 +169,60 @@ class RevisionDocumentalTests(unittest.TestCase):
         }
         revision = revision_documental.consultar(self.root, self.version)
         motor._registrar_correcciones_documentales(revision, [correccion])
-        ficha = motor.fichero_de(self.root, "T-DEM-0002")
-        motor.intervencion._actualizar_estado_ficha(ficha, "completed")
-        self.escribir(self.tutorial, "Ejecuta comando-intermedio.\n")
-        self.commit("intento de corregir el tutorial")
+        iid = "T-DEM-0002"
+        ficha = motor.fichero_de(self.root, iid)
+        informe = self.root / f"docs/review/code_reviews/{iid}-code-review.md"
+
+        def entregar(ruta, contenido):
+            def editar(*args, **kwargs):
+                self.escribir(ruta, contenido)
+                motor.intervencion._actualizar_estado_ficha(ficha, "completed")
+                return 0, {}, ""
+
+            with patch.object(motor, "_invocar_supervisado", side_effect=editar):
+                motor._ejecutar_paso(self.root, "artemisa", "task-dev", iid, self.rama, "", "docs/requirements")
+
+        entregar(self.tutorial, "Ejecuta comando-intermedio.\n")
+        anterior = informe.read_bytes()
+        self.assertIn(b"N/A", anterior)
+        motor.intervencion._actualizar_estado_ficha(ficha, "completed", nota="Anotación administrativa")
+        self.commit("anota la entrega")
+        self.assertEqual(revisiones.pendientes_cierre(self.root, self.version), [])
         revision = revision_documental.consultar(self.root, self.version)
+        with (
+            patch.object(motor.entrega, "confirmar", side_effect=motor.entrega.EntregaError("fallo de confirmación")),
+            self.assertRaisesRegex(motor.entrega.EntregaError, "fallo de confirmación"),
+        ):
+            motor._registrar_correcciones_documentales(revision, [correccion])
+        self.assertEqual(informe.read_bytes(), anterior)
+        self.assertEqual(motor.frontmatter(ficha)["status"], "completed")
+        self.assertEqual(self.git("status", "--porcelain"), "")
         motor._registrar_correcciones_documentales(revision, [{**correccion, "motivo": "El ejemplo sigue desfasado."}])
         self.assertEqual(motor.frontmatter(ficha)["status"], "planned")
         self.assertIn("El ejemplo sigue desfasado.", ficha.read_text(encoding="utf-8"))
         self.assertIsNone(motor.fichero_de(self.root, "T-DEM-0003"))
+        self.assertEqual(motor.estado(self.root)[1:3], ("task-dev", iid))
+        entregar("skills/orquestar/orquestar.py", "cambio = True\n")
+        self.assertEqual(motor.estado(self.root)[1:3], ("revisar-tarea", iid))
+        self.assertIn(iid, "".join(revisiones.pendientes_cierre(self.root, self.version)))
+        self.assertFalse(informe.exists())
+        (copia,) = (informe.parent / "historial").glob(f"{iid}-code-review-*.md")
+        self.assertEqual(copia.read_bytes(), anterior)
+        self.assertEqual(self.git("status", "--porcelain"), "")
+
+    def test_apertura_respeta_exenciones_implicitas_de_una_version_publicada(self):
+        iid = "T-DEM-0001"
+        self.git("rm", "-q", f"docs/review/code_reviews/{iid}-code-review.md")
+        self.commit("entrega exenta con el motor anterior")
+        self.assertEqual(motor.estado(self.root)[1:3], ("revisar-tarea", iid))
+        self.assertIn(iid, "".join(revisiones.pendientes_cierre(self.root, self.version)))
+        self.git("switch", "-q", "main")
+        self.git("merge", "--ff-only", self.rama)
+        self.git("tag", "-a", self.version, "-m", "publicada")
+        self.escribir("docs/plan/tasks/T-DEM-0002.md", "---\nid: T-DEM-0002\nversion: v1.2\nstatus: planned\n---\n")
+        self.assertEqual(motor.estado(self.root), ("PASO", "start-version", "v1.2"))
+        motor.intervencion._actualizar_estado_ficha(motor.fichero_de(self.root, iid), "blocked")
+        self.assertIn(iid, release_tools.motivo_apertura(self.root, "main", "v1.2"))
 
     def test_no_abre_siguiente_version_sin_cerrar_la_configurada(self):
         self.git("switch", "-q", "main")

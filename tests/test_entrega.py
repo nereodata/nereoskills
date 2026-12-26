@@ -122,6 +122,12 @@ class EntregaTests(unittest.TestCase):
         self.assertEqual(self.ejecutar(editar), 0)
         self.comprobar_revision_pendiente()
 
+    def test_inventario_es_critico_por_defecto_y_respeta_la_configuracion(self):
+        rutas = ["adevv/inventario.py", "adevv/revisiones.py", "src/app.py"]
+        self.assertEqual(motor.contexto_ejecucion.toca_superficie_critica(self.root, rutas), rutas[:2])
+        (self.root / "orchestration.json").write_text('{"execution": {"critical_paths": ["src/"]}}', encoding="utf-8")
+        self.assertEqual(motor.contexto_ejecucion.toca_superficie_critica(self.root, rutas), ["src/app.py"])
+
     def test_entrega_individual_separa_implementacion_y_dictamen_sin_rastrear_historial(self):
         informe = self.root / f"docs/review/code_reviews/{self.iid}-code-review.md"
         salida = io.StringIO()
@@ -227,9 +233,36 @@ class EntregaTests(unittest.TestCase):
         motor.responder_pregunta(self.root, "123", "Q-0001 Sí")
         self.assertEqual(self.ejecutar(self.terminar), 0)
 
-    def test_respuesta_por_pregunta_o_ficha_ajena_conserva_el_bloqueo(self):
+    def preguntar(self, objetivo):
+        with patch.dict(os.environ, ORQUESTAR_PASO=""):
+            return motor.main(["--root", str(self.root), "--preguntar", objetivo, "¿Continuar?"])
+
+    def test_preguntar_por_ficha_ajena_no_cambia_registro_ficha_ni_git(self):
         self.ficha.write_text(self.ficha.read_text(encoding="utf-8").replace("v1.3.11", "v1.4"), encoding="utf-8")
-        qid = motor.intervencion.solicitar(self.root, motor, self.iid, "¿Continuar?", "release/v1.4")
+        anterior = self.ficha.read_bytes()
+        with patch("sys.stderr", new_callable=io.StringIO) as error:
+            self.assertNotEqual(self.preguntar(self.iid), 0)
+        self.assertIn("no pertenece", error.getvalue())
+        self.assertFalse((self.root / motor.intervencion.ARCHIVO).exists())
+        self.assertEqual(self.ficha.read_bytes(), anterior)
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.inicial)
+        self.assertEqual(self.git("diff", "--cached", "--name-only"), "")
+
+    def test_preguntar_solo_confirma_la_ficha_y_admite_versiones(self):
+        (self.root / "ajeno.txt").write_text("preparado", encoding="utf-8")
+        self.git("add", "ajeno.txt")
+        self.assertEqual(self.preguntar("v1.3.11"), 0)
+        self.assertIsNotNone(motor.intervencion.pendiente_para(self.root, "v1.3.11"))
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.inicial)
+        self.assertEqual(self.preguntar(self.iid), 0)
+        self.assertEqual(motor.frontmatter(self.ficha)["status"], "blocked")
+        self.assertEqual(self.git("diff", "--name-only", "HEAD^", "HEAD"), self.ficha.relative_to(self.root).as_posix())
+        self.assertEqual(self.git("diff", "--cached", "--name-only"), "ajeno.txt")
+        self.assertEqual(self.git("show", ":ajeno.txt"), "preparado")
+
+    def test_respuesta_por_pregunta_o_ficha_ajena_conserva_el_bloqueo(self):
+        qid = motor.intervencion.solicitar(self.root, motor, self.iid, "¿Continuar?", self.rama)
+        self.ficha.write_text(self.ficha.read_text(encoding="utf-8").replace("v1.3.11", "v1.4"), encoding="utf-8")
         preguntas = self.root / motor.intervencion.ARCHIVO
         antes = preguntas.read_bytes(), self.ficha.read_bytes()
         for referencia in (qid, self.iid):

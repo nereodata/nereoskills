@@ -1482,6 +1482,36 @@ def _confirmar_rechazo_version(root, version, rama, *, escalar=True):
     return ""
 
 
+def _reabrir_correccion_documental(root, alta, texto):
+    """Confirmar juntos la reapertura y el traslado de los dictámenes al historial."""
+    ref = entrega.iniciar(root, alta.rama)
+    entrega.comprobar_ruta(root, alta.ficha)
+    anteriores = {alta.ficha: alta.ficha.read_bytes()}
+    copias = []
+    try:
+        for tipo in ("code-review", "replanteamiento"):
+            informe = root / f"docs/review/code_reviews/{alta.id}-{tipo}.md"
+            entrega.comprobar_ruta(root, informe)
+            if informe.is_file():
+                anteriores[informe] = informe.read_bytes()
+                copias.extend(archivar_informe(root, informe, anteriores[informe]))
+                informe.unlink()
+        alta.ficha.write_bytes(texto.encode("utf-8"))
+        entrega.confirmar(
+            root,
+            ref,
+            f"docs(plan): [{alta.id}] reabrir corrección documental",
+            permitidas={*anteriores, *copias},
+        )
+    except (OSError, ValueError, entrega.EntregaError):
+        entrega.verificar_referencia(root, ref)
+        for ruta, contenido in anteriores.items():
+            _restaurar_informe(ruta, contenido)
+        for copia in copias:
+            copia.unlink(missing_ok=True)
+        raise
+
+
 def _registrar_correcciones_documentales(revision, correcciones):
     root, version = revision.root, revision.version
     antes = {item["id"]: item for item in backlog(root)}
@@ -1533,9 +1563,7 @@ def _registrar_correcciones_documentales(revision, correcciones):
                             + "\n\nAdevv reabre la corrección por revisión documental.\n\n"
                             + detalle
                         )
-                        altas.actualizar(
-                            alta.ficha, alta.id, texto, f"docs(plan): [{alta.id}] reabrir corrección documental"
-                        )
+                        _reabrir_correccion_documental(root, alta, texto)
                         pendientes.append(alta.id)
     except altas_backlog.AltaError as exc:
         raise entrega.EntregaError(f"No se pudo registrar la corrección documental: {exc}") from exc
@@ -3035,19 +3063,26 @@ def _main(argv):
         decision = "sí" if a.decision == "si" else a.decision
         return 0 if pedir_aprobacion(root, iid, accion, decision, renovar=a.renovar) else 1
     if a.preguntar:
-        qid = intervencion.solicitar(
-            root, _proxy_motor(), a.preguntar[0], a.preguntar[1], git("branch", "--show-current", cwd=root)
-        )
-        ficha = fichero_de(root, a.preguntar[0])
-        if ficha and (root / ".git").exists() and not os.environ.get("ORQUESTAR_PASO"):
-            subprocess.run(["git", "add", str(ficha.relative_to(root))], cwd=root, env=_git_env(), check=False)
-            subprocess.run(
-                ["git", "commit", "-qm", f"docs(plan): bloquear {a.preguntar[0]} por pregunta {qid}"],
-                cwd=root,
-                env=_git_env(),
-                check=False,
+        iid, pregunta = a.preguntar
+
+        def confirmar_bloqueo(ficha, qid):
+            ruta = ficha.relative_to(root).as_posix()
+            entrega._git(root, "add", "--", ruta)
+            entrega._git(root, "commit", "--only", "-qm", f"docs(plan): bloquear {iid} por pregunta {qid}", "--", ruta)
+
+        try:
+            qid = intervencion.solicitar(
+                root,
+                _proxy_motor(),
+                iid,
+                pregunta,
+                git("branch", "--show-current", cwd=root),
+                al_bloquear=None if os.environ.get("ORQUESTAR_PASO") else confirmar_bloqueo,
             )
-        print(f"[orquestar] pregunta registrada ({qid}) para {a.preguntar[0]}.")
+        except (ValueError, OSError, entrega.EntregaError) as error:
+            print(f"[orquestar] PARAR: {error}", file=sys.stderr)
+            return 1
+        print(f"[orquestar] pregunta registrada ({qid}) para {iid}.")
         return 0
     if a.responder:
         msg = responder_pregunta(root, "cli", f"{a.responder[0]} {a.responder[1]}")

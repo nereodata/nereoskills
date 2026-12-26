@@ -169,18 +169,28 @@ def estado_apertura(root, version):
     return resultado(fila) if fila and fila.get("respuesta") != "sí" else ""
 
 
-def solicitar(root: Path, motor, iid: str, pregunta: str, rama: str = "") -> str:
+def _ficha_activa(root, motor, iid):
+    if clave_version(iid):
+        return None
+    inventario.comprobar_trabajo(root, iid)
+    return motor.fichero_de(root, iid)
+
+
+def solicitar(root: Path, motor, iid: str, pregunta: str, rama: str = "", *, al_bloquear=None) -> str:
     """Registra una pregunta humana pendiente y bloquea la ficha del ítem."""
     root = Path(root)
     with bloqueo(root):
+        ficha = _ficha_activa(root, motor, iid)
         filas = _cargar(root)
         for existente in filas:
             if not existente.get("accion") and _item_id(existente) == iid and existente.get("estado") == "pendiente":
                 return existente["id"]
         qid = _nueva(filas, iid, pregunta, rama=rama)["id"]
         _guardar(root, filas)
-        ficha = motor.fichero_de(root, iid)
-        _actualizar_estado_ficha(ficha, "blocked", "humano", f"### Pregunta pendiente ({qid})\n{pregunta.strip()}")
+        if ficha:
+            _actualizar_estado_ficha(ficha, "blocked", "humano", f"### Pregunta pendiente ({qid})\n{pregunta.strip()}")
+    if ficha and al_bloquear:
+        al_bloquear(ficha, qid)
     return qid
 
 
@@ -252,9 +262,7 @@ def responder(
             _guardar(root, filas)
             return True, resultado(objetivo)
         try:
-            ficha = motor.fichero_de(root, iid)
-            if ficha or iid.startswith(("T-", "B-")):
-                inventario.comprobar_trabajo(root, iid)
+            ficha = _ficha_activa(root, motor, iid)
         except (ValueError, OSError, entrega.EntregaError) as error:
             return False, f"{objetivo['id']} sigue pendiente. {error}"
 

@@ -166,7 +166,9 @@ def motivo_apertura(repo_dir, rama, objetivo):
     cerrada = _git(root, "tag", "--merged", "main", "--list", etiqueta, "--format=%(objecttype)") == "tag"
     if anterior > nueva or (anterior == nueva and cerrada):
         return f"{objetivo} ya no es una versión nueva en main. Revisa las fichas que le quedan asignadas."
-    if anterior < nueva and (not cerrada or pendientes_cierre(root, etiqueta)):
+    # La apertura ya comprobó el trabajo pendiente. Una etiqueta integrada
+    # conserva las exenciones que admitía el motor que publicó esa versión.
+    if anterior < nueva and not cerrada:
         return f"Cierra y etiqueta {etiqueta} en main antes de abrir {objetivo}."
     return ""
 

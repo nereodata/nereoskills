@@ -13,6 +13,7 @@ POLITICA_BASE = (
 SUPERFICIES_CRITICAS = (
     "adevv/release_tools.py",
     "adevv/revisiones.py",
+    "adevv/inventario.py",
     "adevv/contexto_ejecucion.py",
     "adevv/store.py",
     "skills/orquestar/",
