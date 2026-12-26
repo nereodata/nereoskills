@@ -1,16 +1,15 @@
-"""Gestión ligera y atómica de preguntas humanas (orquestar_preguntas.json)."""
+"""Gestión de preguntas humanas (orquestar_preguntas.json) y sus fichas."""
 
 from datetime import datetime
 import json
 from pathlib import Path
 import re
-import shutil
-import tempfile
 
 from adevv import entrega, inventario
 from adevv.registro_metricas import bloqueo
 from adevv.revisiones import clave_version, nombre_version
 from adevv.store import write_json_atomic
+from adevv.yaml_lite import load_yaml
 
 ARCHIVO = "orquestar_preguntas.json"
 
@@ -75,7 +74,7 @@ def _actualizar_estado_ficha(
     nota: str = "",
     dificultad: str | None = None,
     responsable: str = "Adevv",
-) -> None:
+) -> bool:
     m = inventario.partes_ficha(ficha)
     if not m:
         raise RegistroError(f"No se encontró la cabecera de {ficha.name}.")
@@ -87,6 +86,10 @@ def _actualizar_estado_ficha(
         lineas.append(f"pendiente_de: {pendiente_de}")
     if dificultad:
         lineas.append(f"dificultad: {dificultad}")
+    cabecera = "\n".join(lineas)
+    datos = load_yaml(cabecera) or {}
+    if datos.get("status") != nuevo_status or datos.get("pendiente_de") != pendiente_de:
+        raise RegistroError(f"No se pudo actualizar {ficha.name} a {nuevo_status}.")
     cuerpo = m.group(4)
     cambio = f"estado `{nuevo_status}`"
     if dificultad:
@@ -94,7 +97,8 @@ def _actualizar_estado_ficha(
     cuerpo = cuerpo.rstrip() + f"\n\n**{responsable}** · {cambio}.\n"
     if nota:
         cuerpo += f"\n{nota.strip()}\n"
-    ficha.write_text(m.group(1) + "\n".join(lineas) + m.group(3) + cuerpo, encoding="utf-8")
+    contenido = m.group(1) + cabecera + m.group(3) + cuerpo
+    return ficha.write_text(contenido, encoding="utf-8") == len(contenido)
 
 
 def _nueva(filas, iid, pregunta, **datos):
@@ -187,25 +191,19 @@ def _ficha_activa(root, motor, iid):
 
 
 def _guardar_con_ficha(root, filas, ficha, estado, **cambios):
-    """Publica la ficha comprobada antes del registro y revierte si falla el segundo guardado."""
+    """Escribe sobre la misma ficha para conservar su propietario y sus permisos."""
     if ficha is None:  # Las preguntas de versión solo tienen registro.
         _guardar(root, filas)
         return
-    with tempfile.TemporaryDirectory(dir=ficha.parent) as carpeta:
-        nueva = Path(carpeta) / ficha.name
-        shutil.copy2(ficha, nueva)
-        _actualizar_estado_ficha(nueva, estado, **cambios)
-        datos = inventario.frontmatter(nueva)
-        if datos.get("status") != estado or datos.get("pendiente_de") != cambios.get("pendiente_de"):
-            raise RegistroError(f"No se pudo actualizar {ficha.name} a {estado}.")
-        anterior = Path(carpeta) / "original"
-        shutil.copy2(ficha, anterior)
-        nueva.replace(ficha)
-        try:
-            _guardar(root, filas)
-        except OSError:
-            anterior.replace(ficha)
-            raise
+    original = ficha.read_bytes()
+    try:
+        if not _actualizar_estado_ficha(ficha, estado, **cambios):
+            raise OSError(f"Escritura incompleta de {ficha.name}.")
+        _guardar(root, filas)
+    except (OSError, ValueError):
+        if ficha.read_bytes() != original:
+            ficha.write_bytes(original)
+        raise
 
 
 def solicitar(root: Path, motor, iid: str, pregunta: str, rama: str = "", *, al_bloquear=None) -> str:
