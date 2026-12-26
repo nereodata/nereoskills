@@ -2,6 +2,12 @@
 
 Todos los cambios relevantes de este proyecto se documentan en este archivo.
 
+## [1.5.2] - 2026-12-26
+
+### Corregido
+
+- **B-ADV-0069**. Al registrar preguntas y respuestas, Adevv conserva el propietario y los permisos de la ficha. En Windows, la cuenta original mantiene el acceso aunque el agente trabaje desde otra cuenta.
+
 ## [1.5.1] - 2026-12-26
 
 ### Añadido
