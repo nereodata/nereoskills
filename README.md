@@ -50,19 +50,18 @@ adevv --version
 | Revisión | Cuándo | Mira |
 |---|---|---|
 | `review-design` | Plan de plataforma y cambios arquitectónicos | Arquitectura y decisiones (`DEC-xx`); nunca código |
-| `review-code` | Post-verde en superficies críticas o cierre de versión | Revisión conjunta de código + pruebas, seguridad y conformidad |
+| `review-code` | Tras la entrega de una ficha sin dictamen válido ni exención `N/A` registrada por el motor (`revisar-tarea`) y al cierre de versión (`revisar-version`) | Código, pruebas, seguridad y conformidad |
 | `revisar-producto` | Al cerrar versión (opcional) o a mano | El producto en uso: utilidad, diseño y usabilidad; propone mejoras con destino y el usuario decide |
 
 Cada 🟡/🔵 lleva un destino: `resolver` (ahora), `registrar` (bug de deuda, fuera de versión) o `descartar`. Cada 🔴/🟠 lleva quién lo resuelve: `desarrollador`, `especificador` o `humano` (solo recursos externos); el orquestador se lo envía y el resto del trabajo sigue.
 
 ### Flujo de Desarrollo Autónomo (`task-dev` / `bug-fix`)
 
-```
-📋 Preparación   → inline:   delta-first, base_calidad, retoma WIP/checkpoint si existe
-🟢 Entrega       → inline:   implementación + pruebas directas (unittest) + --verificar + --calidad (ruff)
-🔎 review-code   → Hades:    auditoría post-verde proporcional (superficies críticas; N/A verificable fuera)
-📄 Docs & Cierre → inline:   manage-docs (si aplica), deuda 🟡/🔵, completed y commit semántico
-```
+1. **Artemisa** retoma el trabajo previo si lo hay, implementa el cambio, actualiza la documentación afectada y verifica el resultado con `adevv orquestar --verificar`. Marca la ficha como `completed` y deja los cambios sin preparar.
+2. **El motor** valida los cambios, registra una exención `N/A` motivada cuando procede y crea el commit local de la entrega.
+3. **El selector** da prioridad a `revisar-tarea` si falta un dictamen válido y el motor no ha registrado una exención. La revisión pendiente bloquea el cierre de la versión. Si Hades rechaza la entrega, Artemisa recibe los hallazgos para corregirlos.
+
+En una [entrega individual](docs/orquestacion.md#entrega-individual-y-dictámenes) con `adevv orquestar --agente artemisa --prompt "Resuelve T-DEM-0007"`, `completed` solo indica que terminó la implementación. Comprueba los cambios con `git status` y `git diff`, crea el commit local y ejecuta `adevv orquestar` para reanudar la revisión antes de empezar otra ficha.
 
 ### Orquestador (`/orquestar`)
 
@@ -175,6 +174,6 @@ Trabaja por turnos en la carpeta principal y en una sola rama de versión. Ejecu
 Antes de publicar, el motor revisa también los manuales y tutoriales afectados que no se han editado. Registra las correcciones en la versión en curso y repite la revisión. La [guía de orquestación](docs/orquestacion.md) explica cómo se verifica la vigencia del informe.
 
 - **Política ágil por defecto**: el motor inyecta `PROJECT.md` (o `POLITICA_BASE` si no existe) y ejecuta comprobaciones deterministas rápidas tras cada paso (`git status` limpio y `ruff` en los `.py` modificados).
-- **Revisiones directas sin secretarios**: `revisar-plataforma`, `revisar-tarea` (exigida en superficies críticas o cuando existe informe rechazado) y `revisar-version` invocan directamente a Hades desde Python y registran el commit sin intermediarios.
+- **Revisión independiente**. El motor invoca directamente a Hades en `revisar-plataforma`, `revisar-tarea` y `revisar-version`. Una entrega individual o un trabajo retomado pueden requerir revisión aunque el último cambio solo afecte a un manual. Para registrar una [exención `N/A`](docs/orquestacion.md#1-principios-del-motor), el motor exige, entre otras condiciones, que la ficha pase de `planned` a `completed` en un solo paso y que todos los cambios queden fuera de las superficies críticas.
 - **Caché de verificación por huella de producto**: `adevv orquestar --verificar "<cmd>"` y la suite de cierre de versión reutilizan la evidencia en verde mientras no cambien ficheros fuera de `docs/plan/` y `docs/review/`.
 - **Control de modelos, dificultad y cuotas**: `orchestration.json` configura arnés, modelo, esfuerzo, `niveles` (`sencilla`/`media`/`dificil`) y `reserva`, respetando `perfil` explícito en la ficha y registrando el consumo en `orquestar_metricas.jsonl` (`adevv metricas`, `adevv agentes`).
