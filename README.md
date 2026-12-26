@@ -40,16 +40,21 @@ Con perfiles personalizados se usa `CODEX_HOME`, `CLAUDE_HOME` (o `CLAUDE_CONFIG
 
 En la versión 1.5.3 los commits locales se hacen sin pedir aprobación tras validar la rama y la ficha. Enviar cambios al remoto con `git push`, abrir o cerrar una versión y publicarla requieren autorización expresa.
 
-Si vuelves a una versión sin reglas globales, como la 1.5.2, la CLI 1.5.3 retira solo los bloques que coinciden con la huella guardada para cada perfil. Conserva tus instrucciones y avisa si hay conflictos. En la 1.5.2 la skill `commit` vuelve a pedir aprobación. Si alternas entre varios perfiles del mismo arnés, ejecuta `adevv instalar` en cada uno antes de reiniciar sus sesiones.
+### Actualizaciones y sincronización pendiente
 
 Las actualizaciones, también `adevv actualizar X.Y.Z`, se instalan aunque haya bucles en marcha. Cada versión ocupa su propia carpeta y las versiones existentes se conservan sin sobrescribir. Los motores desde v0.5 toman la versión activa al terminar su paso actual; el gateway la toma entre vueltas de polling. Desde v1.0.0 solo recargan si el destino es de v0.5.0 o posterior y acepta sus opciones; si no (por ejemplo, al volver atrás a una versión anterior), siguen con su versión, conservan su PID y avisan una vez en su log y por Telegram de que hace falta reiniciarlos. Los motores anteriores requieren reinicio manual, según el aviso de actualización; al volver atrás a una versión anterior a v0.5.0, los de v0.5.0 a v0.6.1 se detienen al terminar su paso.
 
-Las copias globales de skills y agentes esperan mientras haya bucles, incluso con `adevv instalar --forzar`. La primera orden fuera de pasos y sin bucles reintenta la sincronización. Esta espera no impide instalar ni recargar los motores; reinicia las sesiones abiertas de los arneses cuando las copias estén sincronizadas.
+Mientras haya bucles activos, Adevv aplaza la sincronización de reglas, skills y agentes, incluso con `adevv instalar --forzar`. El motor puede instalarse y recargarse durante la espera. Una vez detenidos los bucles, `adevv --version` fuera de un paso reintenta la sincronización si detecta algún arnés desfasado. Un conflicto en otra skill puede impedir ese reintento. Reinicia las sesiones cuando las copias estén sincronizadas.
 
-Para comprobar el estado y las versiones sincronizadas en cualquier momento:
-```bash
-adevv --version
-```
+### Cómo comprobar la vuelta a 1.5.2
+
+Tras ejecutar `adevv actualizar 1.5.2`, el motor puede mostrar la versión 1.5.2 mientras el agente sigue haciendo commits sin pedir aprobación. La CLI 1.5.3 solo retira los bloques globales que coinciden con la huella guardada para cada perfil. Si varios perfiles del mismo arnés comparten `ADEVV_HOME`, la skill `commit` de 1.5.3 puede seguir en conflicto incluso después de retirar el bloque y ejecutar `adevv instalar` en cada perfil.
+
+Detén todos los bucles y repite estos pasos **en cada perfil** antes de reanudar los chats.
+
+1. Ejecuta `adevv --version`. Comprueba la versión del motor y el estado de cada arnés.
+2. Si ves conflictos o copias pendientes de sincronizar, ejecuta `adevv instalar` **sin `--forzar`** para aplicar los cambios seguros. Revisa los archivos que sigan en conflicto y conserva tus cambios personales al resolverlos.
+3. Comprueba que el archivo de instrucciones globales ya no contiene el bloque entre `<!-- adevv:inicio -->` y `<!-- adevv:fin -->`. Abre la copia de `skills/commit/SKILL.md` del perfil y verifica que vuelve a pedir aprobación antes de hacer un commit local.
 
 ---
 
