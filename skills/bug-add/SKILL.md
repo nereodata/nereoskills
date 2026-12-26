@@ -13,7 +13,7 @@ outputs:
 
 # Skill: Registro de Anomalía (/bug-add)
 
-Registra un nuevo bug en el backlog siguiendo el estándar Issue-as-Code v3.0. El alta se completa con un commit en la rama activa, en el worktree actual. Una ficha puede estar asignada a cualquier versión aunque la rama activa corresponda a otra. La ficha llegará a `main` al integrar la rama.
+Registra un nuevo bug en el backlog siguiendo el estándar Issue-as-Code v3.0. El alta se completa con un commit en la rama activa, en la carpeta principal. Una ficha puede estar asignada a cualquier versión aunque la rama activa corresponda a otra. La ficha llegará a `main` al integrar la rama.
 
 ## 📋 Pasos
 
@@ -70,4 +70,4 @@ Causa raíz, comportamiento observado vs esperado
 
 - Ejecuta `adevv alta bug --ficha RUTA_BORRADOR` desde el proyecto. Para una hija añade `--componente COMP --carpeta RUTA_CONFIGURADA` y declara `parent_id` en el borrador. Añade un `--adjunto RUTA` por cada evidencia nueva. El comando los copia a `assets/<ID>/` junto a la ficha e incluye los enlaces.
 - Declara en el borrador la versión indicada y usa `status: planned`. Para dejar el bug en backlog en cualquier rama, declara `version: ""` y `status: backlog`. Si omites la versión, el comando la infiere de la rama release/hotfix activa.
-- El comando asigna el ID bajo un bloqueo compartido por los worktrees y verifica el commit de la ficha y sus adjuntos. Comunica el ID, la rama y el hash que devuelve. Si falla, comunica el error y conserva el borrador para reintentar. Usa este comando para todas las altas, incluidas las creadas desde otras skills.
+- El comando asigna el ID a partir del inventario de la copia principal y verifica el commit de la ficha y sus adjuntos. Comunica el ID, la rama y el hash que devuelve. Si falla, comunica el error y conserva el borrador para reintentar. Usa este comando para todas las altas, incluidas las creadas desde otras skills.

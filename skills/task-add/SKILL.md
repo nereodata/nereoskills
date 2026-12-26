@@ -12,7 +12,7 @@ outputs:
 
 # Skill: Añadir Tarea al Backlog (/task-add)
 
-Crea y registra una nueva tarea de backlog siguiendo el formato Issue-as-Code v3.0. El alta se completa con un commit en la rama activa, desde la carpeta principal. Una ficha puede asignarse a una versión futura sin abrirla. Si el usuario también pide abrirla, aplica /start-version y comprueba el cierre de la anterior antes de cambiar de rama. Usa un worktree solo por petición explícita de desarrollo paralelo.
+Crea y registra una nueva tarea de backlog siguiendo el formato Issue-as-Code v3.0. El alta se completa con un commit en la rama activa, desde la carpeta principal. Una ficha puede asignarse a una versión futura sin abrirla. Si el usuario también pide abrirla, aplica /start-version y comprueba el cierre de la anterior antes de cambiar de rama.
 
 ## 🎯 Qué es una Tarea Padre
 
@@ -103,4 +103,4 @@ updated_at: YYYY-MM-DD
 
 - Ejecuta `adevv alta tarea --ficha RUTA_BORRADOR` desde el proyecto. Para una hija añade `--componente COMP --carpeta RUTA_CONFIGURADA` y declara `parent_id` en el borrador. Añade un `--adjunto RUTA` por cada archivo nuevo que deba viajar con la ficha. El comando los copia a `assets/<ID>/` junto a la ficha e incluye los enlaces.
 - Si la ficha pertenece a una versión concreta, declárala en el borrador y usa `status: planned`. Para dejarla en backlog en cualquier rama, declara `version: ""` y `status: backlog`. Si omites la versión, el comando la infiere de la rama release/hotfix activa.
-- El comando asigna el ID bajo un bloqueo compartido por los worktrees y verifica el commit de la ficha y sus adjuntos. Comunica el ID, la rama y el hash que devuelve. Si falla, comunica el error y conserva el borrador para reintentar. Usa este comando para todas las altas, incluidas las creadas desde otras skills.
+- El comando asigna el ID a partir del inventario de la copia principal y verifica el commit de la ficha y sus adjuntos. Comunica el ID, la rama y el hash que devuelve. Si falla, comunica el error y conserva el borrador para reintentar. Usa este comando para todas las altas, incluidas las creadas desde otras skills.

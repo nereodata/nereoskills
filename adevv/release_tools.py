@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 from typing import List, Tuple
 
+from adevv import inventario
 from adevv.yaml_lite import load_yaml
 from adevv.revisiones import EVIDENCIAS, clave_version, ejecutar_preflight_worktree, pendientes_cierre
 from adevv.revision_documental import motivo_bloqueo
@@ -128,24 +129,24 @@ def _git(root, *args):
     return _ejecutar(root, ["git", *args])
 
 
-def _carpeta_principal(root):
-    git_dir, git_comun = _git(root, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir").splitlines()
-    return Path(git_dir) == Path(git_comun)
-
-
 def motivo_apertura(repo_dir, rama, objetivo):
     """Bloquea la apertura de una versión mientras falte cerrar la anterior."""
     root = Path(repo_dir)
-    if not (root / ".git").exists():
-        return ""
-    if not _carpeta_principal(root):
-        return "Abre la versión desde la carpeta principal del repositorio."
+    try:
+        inventario.comprobar_principal(root)
+    except ValueError as error:
+        return str(error)
     if rama != "main":
         return f"Estás en {rama}. Cierra la versión en curso y vuelve a main antes de abrir {objetivo}."
-    anterior = clave_version((_configuracion(root).get("project") or {}).get("version"))
+    anterior = clave_version((inventario.configuracion(root).get("project") or {}).get("version"))
+    if not anterior:
+        return "Falta una versión válida en task_config.yaml (project.version)."
     nueva = clave_version(objetivo)
     if not nueva:
-        return ""
+        return f"No se puede abrir la versión inválida {objetivo}."
+    pendientes = pendientes_cierre(root, objetivo, apertura=True)
+    if pendientes:
+        return "No se puede abrir " + objetivo + ": " + "; ".join(pendientes)
     ramas = _git(
         root, "for-each-ref", "--no-merged=main", "--format=%(refname:short)", "refs/heads/release", "refs/heads/hotfix"
     )
@@ -159,13 +160,15 @@ def motivo_apertura(repo_dir, rama, objetivo):
             )
             if not publicada:
                 return f"Cierra e integra {rama_previa} en main antes de abrir {objetivo}."
-    if not anterior or anterior == (0, 0, 0):
+    if anterior == (0, 0, 0):
         return ""
     etiqueta = f"v{'.'.join(map(str, anterior))}"
     cerrada = _git(root, "tag", "--merged", "main", "--list", etiqueta, "--format=%(objecttype)") == "tag"
     if anterior > nueva or (anterior == nueva and cerrada):
         return f"{objetivo} ya no es una versión nueva en main. Revisa las fichas que le quedan asignadas."
-    if anterior < nueva and (not cerrada or pendientes_cierre(root, etiqueta)):
+    # La apertura ya comprobó el trabajo pendiente. Una etiqueta integrada
+    # conserva las exenciones que admitía el motor que publicó esa versión.
+    if anterior < nueva and not cerrada:
         return f"Cierra y etiqueta {etiqueta} en main antes de abrir {objetivo}."
     return ""
 
@@ -189,7 +192,7 @@ def validar_publicacion(
     declared = str((config.get("project") or {}).get("version", "")).lstrip("vV")
     if config and declared != norm_target:
         raise ReleaseValidationError("Versión desalineada del manifiesto task_config.yaml.")
-    pendientes = pendientes_cierre(repo_dir, target_tag, config)
+    pendientes = pendientes_cierre(repo_dir, target_tag, config, arquitectura=True)
     if pendientes:
         raise ReleaseValidationError("Cierre pendiente de revisión/trabajo:\n" + "\n".join(pendientes))
     remote_origin = _get_origin_url(repo_dir, origin_url)
@@ -223,16 +226,22 @@ def publicar_version(
 ) -> None:
     """Valida la integración en la carpeta principal y publica main y etiqueta juntas."""
     root = Path(repo_dir).resolve()
+    if not (root / ".git").exists():
+        pendientes = pendientes_cierre(root, target_tag, cfg)
+        raise ReleaseValidationError("\n".join(["Publica desde la carpeta principal del repositorio.", *pendientes]))
+    try:
+        inventario.comprobar_principal(root)
+        rama_inicial = _git(root, "branch", "--show-current")
+        inventario.comprobar_rama(rama_inicial, inventario.configuracion(root), target_tag)
+    except ValueError as error:
+        raise ReleaseValidationError(str(error)) from error
+    if rama and rama != rama_inicial:
+        raise ReleaseValidationError(f"Activa {rama} antes de publicar.")
+    rama = rama_inicial
     config = _configuracion(root, cfg)
     validar_publicacion(root, target_tag, origin_url, cfg=config)
     if _git(root, "status", "--porcelain"):
         raise ReleaseValidationError("El árbol está sucio.")
-    if not _carpeta_principal(root):
-        raise ReleaseValidationError("Publica desde la carpeta principal del repositorio.")
-    rama_inicial = _git(root, "branch", "--show-current")
-    if not rama_inicial:
-        raise ReleaseValidationError("Activa la rama de la versión antes de publicar.")
-    rama = rama or rama_inicial
     original = _git(root, "rev-parse", "refs/heads/main")
     release = _git(root, "rev-parse", rama)
     remote = origin_url or "origin"

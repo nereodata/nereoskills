@@ -50,27 +50,28 @@ adevv --version
 | Revisión | Cuándo | Mira |
 |---|---|---|
 | `review-design` | Plan de plataforma y cambios arquitectónicos | Arquitectura y decisiones (`DEC-xx`); nunca código |
-| `review-code` | Post-verde en superficies críticas o cierre de versión | Revisión conjunta de código + pruebas, seguridad y conformidad |
+| `review-code` | Tras la entrega de una ficha sin dictamen válido ni exención `N/A` registrada por el motor (`revisar-tarea`) y al cierre de versión (`revisar-version`) | Código, pruebas, seguridad y conformidad |
 | `revisar-producto` | Al cerrar versión (opcional) o a mano | El producto en uso: utilidad, diseño y usabilidad; propone mejoras con destino y el usuario decide |
 
 Cada 🟡/🔵 lleva un destino: `resolver` (ahora), `registrar` (bug de deuda, fuera de versión) o `descartar`. Cada 🔴/🟠 lleva quién lo resuelve: `desarrollador`, `especificador` o `humano` (solo recursos externos); el orquestador se lo envía y el resto del trabajo sigue.
 
 ### Flujo de Desarrollo Autónomo (`task-dev` / `bug-fix`)
 
-```
-📋 Preparación   → inline:   delta-first, base_calidad, retoma WIP/checkpoint si existe
-🟢 Entrega       → inline:   implementación + pruebas directas (unittest) + --verificar + --calidad (ruff)
-🔎 review-code   → Hades:    auditoría post-verde proporcional (superficies críticas; N/A verificable fuera)
-📄 Docs & Cierre → inline:   manage-docs (si aplica), deuda 🟡/🔵, completed y commit semántico
-```
+1. **Artemisa** retoma el trabajo previo si lo hay, implementa el cambio, actualiza la documentación afectada y verifica el resultado con `adevv orquestar --verificar`. Marca la ficha como `completed` y deja los cambios sin preparar.
+2. **El motor** valida los cambios, registra una exención `N/A` motivada cuando procede y crea el commit local de la entrega.
+3. **El selector** da prioridad a `revisar-tarea` si falta un dictamen válido y el motor no ha registrado una exención. La revisión pendiente bloquea el cierre de la versión. Si Hades rechaza la entrega, Artemisa recibe los hallazgos para corregirlos.
+
+En una [entrega individual](docs/orquestacion.md#entrega-individual-y-dictámenes) con `adevv orquestar --agente artemisa --prompt "Resuelve T-DEM-0007"`, `completed` solo indica que terminó la implementación. Comprueba los cambios con `git status` y `git diff`, crea el commit local y ejecuta `adevv orquestar` para reanudar la revisión antes de empezar otra ficha.
 
 ### Orquestador (`/orquestar`)
 
-Si una tarea necesita una decisión sin valor por defecto seguro, `adevv orquestar --preguntar <ID> "<pregunta>" --contexto "<contexto>"` conserva su trabajo y deja continuar las independientes. Consulta `adevv orquestar --preguntas` y responde desde la máquina local con `adevv orquestar --responder <Q-ID> "<respuesta>"`, sin configurar Telegram. También puedes usar `/preguntas` y `/responder <Q-ID> <respuesta>` o `/desbloquear <Q-ID> <respuesta>` en Telegram: el motor incorpora la decisión entre pasos y retoma la tarea; si lo que existe es una espera de cuota o una intervención técnica sin pregunta humana, explica el motivo y conserva su estado. `PENDIENTE: <qué falta>` o `INSUFICIENTE: <qué falta>` conserva el bloqueo; una parada manual impide el relanzamiento automático. La CLI admite un ID de tarea cuando identifica una sola pregunta pendiente y registra al operador como `local:<usuario SO>`, sin credenciales de Telegram ni servidor. Recepción en cola, incorporación y lanzamiento son resultados distintos; las dependencias y otras preguntas siguen limitando la reanudación.
+Cada ficha conserva el cambio, su motivo y responsable. Ante decisiones delicadas dentro del objetivo, el agente envía un aviso informativo y continúa. Si falta un recurso externo, `adevv orquestar --preguntar <ID> "<pregunta>"` bloquea una ficha abierta hasta recibir respuesta. Las preguntas y respuestas dejan intactas las fichas cerradas. Si falla la escritura al reactivar una ficha, corrige el problema y repite `adevv orquestar --responder <Q-ID> "<respuesta>"` con el mismo Q-ID.
+
+Abrir o cerrar una versión, publicar o reasignar una ficha requiere una decisión explícita. Consulta `adevv orquestar --preguntas` y responde en el chat de origen, con `adevv orquestar --responder Q-0001 sí` o con `/responder Q-0001 sí` en Telegram. Basta una respuesta. Si respondes `no` o no contestas, la acción queda sin ejecutar. Tras aprobar una apertura, relanza el bucle. Consulta los [ejemplos de avisos y aprobaciones](docs/orquestacion.md#avisos-y-aprobaciones).
 
 Las cuotas con hora de recuperación se respetan; las respuestas sin hora y los errores de créditos permiten comprobar el trabajo pendiente al relanzar y cada 300 segundos (`cuota_reintento_s` en `orchestration.json`). `adevv orquestar --cuota-reset [arnés[/modelo]]` recupera las marcas seleccionadas, o todas sin selector, conservando el histórico. Un bucle esperando cuota lo detecta en un máximo de 30 segundos. `--estado` y `--agentes` muestran si la marca es real o supuesta y su origen; los créditos generan un aviso específico una vez por episodio.
 
-Lleva un producto de la idea a su última versión sin parar: requisitos → plataforma → plan → por versión, revisión de deuda, `task-dev`/`bug-fix`, revisión de versión y, si se activa, revisión de producto. El humano solo interviene al cerrar cada versión: ajusta la tabla de propuestas y el bucle crea las tareas. Desde cualquier arnés IA, `/orquestar` lanza `adevv orquestar` como demonio/background del propio arnés (o `adevv orquestar --fondo` desde una terminal humana), informa de cómo va (`estado`) o lo para (`parar`); el bucle deduce la fase del disco y continúa desde donde toque. Detalle en [`skills/orquestar/SKILL.md`](skills/orquestar/SKILL.md); diagramas en [`docs/orquestacion.md`](docs/orquestacion.md). Las dependencias entre tareas (`depende_de`) las resuelve el script; los roles (arnés, modelo y esfuerzo de Atenea, Artemisa, Hades, Clío y Cronos) se configuran en `orchestration.json`. Por Telegram, el bucle avisa de fin de versión, falta de cuota y paradas que necesitan respuesta, y el gateway ([`skills/telegram_gateway`](skills/telegram_gateway/SKILL.md)) responde a `/estado`, vigila caídas inesperadas (`orquestar.pid` huérfano) y registra tareas y bugs sin versión.
+El bucle avanza desde los requisitos y el plan hasta la revisión de cada versión. Desde un arnés IA, `/orquestar` lanza `adevv orquestar` en segundo plano. Desde una terminal humana usa `adevv orquestar --fondo`. El motor deduce la fase del disco y resuelve las dependencias entre fichas. Configura los roles en `orchestration.json`. El [gateway opcional de Telegram](skills/telegram_gateway/SKILL.md) responde a `/estado`, vigila caídas y registra tareas y bugs sin versión.
 
 ---
 
@@ -168,11 +169,11 @@ Para migrar el propio repositorio fuente de Adevv (que utiliza una junction `.ag
 
 ### Orquestación ligera y calidad
 
-Abre y cierra las versiones desde la carpeta principal. Antes de abrir otra versión, comprueba que la anterior esté integrada en `main` y tenga su etiqueta anotada. Reserva los worktrees para desarrollo paralelo solicitado expresamente.
+Trabaja por turnos en la carpeta principal y en una sola rama de versión. Ejecuta `adevv comprobar <ID>` antes de retomar una ficha por separado o `adevv comprobar` para revisar cambios locales. Antes de abrir otra versión desde `main`, comprueba que la anterior esté integrada, etiquetada y sin trabajo pendiente.
 
 Antes de publicar, el motor revisa también los manuales y tutoriales afectados que no se han editado. Registra las correcciones en la versión en curso y repite la revisión. La [guía de orquestación](docs/orquestacion.md) explica cómo se verifica la vigencia del informe.
 
 - **Política ágil por defecto**: el motor inyecta `PROJECT.md` (o `POLITICA_BASE` si no existe) y ejecuta comprobaciones deterministas rápidas tras cada paso (`git status` limpio y `ruff` en los `.py` modificados).
-- **Revisiones directas sin secretarios**: `revisar-plataforma`, `revisar-tarea` (exigida en superficies críticas o cuando existe informe rechazado) y `revisar-version` invocan directamente a Hades desde Python y registran el commit sin intermediarios.
+- **Revisión independiente**. El motor invoca directamente a Hades en `revisar-plataforma`, `revisar-tarea` y `revisar-version`. Una entrega individual o un trabajo retomado pueden requerir revisión aunque el último cambio solo afecte a un manual. Para registrar una [exención `N/A`](docs/orquestacion.md#1-principios-del-motor), el motor exige, entre otras condiciones, que la ficha pase de `planned` a `completed` en un solo paso y que todos los cambios queden fuera de las superficies críticas.
 - **Caché de verificación por huella de producto**: `adevv orquestar --verificar "<cmd>"` y la suite de cierre de versión reutilizan la evidencia en verde mientras no cambien ficheros fuera de `docs/plan/` y `docs/review/`.
 - **Control de modelos, dificultad y cuotas**: `orchestration.json` configura arnés, modelo, esfuerzo, `niveles` (`sencilla`/`media`/`dificil`) y `reserva`, respetando `perfil` explícito en la ficha y registrando el consumo en `orquestar_metricas.jsonl` (`adevv metricas`, `adevv agentes`).

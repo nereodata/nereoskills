@@ -3,9 +3,8 @@
 import os
 import re
 import subprocess
-from adevv import backlog, release_tools
+from adevv import backlog, inventario, release_tools
 from adevv.revisiones import (
-    motivo_informe,
     pendientes_cierre,
     clave_version,
     nombre_version,
@@ -26,14 +25,14 @@ def resumen(root, version):
         filas = re.findall(patron, texto, re.MULTILINE | re.IGNORECASE)
         categorias.append(nombre + ":\n" + ("\n".join(filas)[:850] or "Sin entradas en la revisión."))
     avisos = _avisos_fichas(root, version)
-    return "\n".join(categorias) + f"{avisos}\nPara cerrar: /cerrar {version} confirmo\n/estado · /lanzar"
+    return "\n".join(categorias) + avisos
 
 
 def _avisos_fichas(root, version):
     try:
         avisos = backlog.avisos_version(root, version)
-    except (backlog.AltaError, OSError) as error:
-        avisos = [f"No se pudieron comprobar las fichas de otros worktrees: {error}"]
+    except (ValueError, RuntimeError, OSError) as error:
+        avisos = [f"No se pudieron comprobar el inventario local: {error}"]
     return "".join(f"\n{aviso}" for aviso in avisos)
 
 
@@ -70,10 +69,8 @@ def validar(root, version, motor):
     clave = clave_version(version)
     version = nombre_version(clave)
     rama = git(root, "branch", "--show-current")
-    if rama not in ("release/" + version, "hotfix/" + version):
-        raise ValueError(
-            f"La versión solicitada no coincide con la revisión final o la rama activa no es release/{version} ni hotfix/{version}."
-        )
+    inventario.comprobar_principal(root)
+    inventario.comprobar_rama(rama, inventario.configuracion(root), version)
     if (root / motor.PARADA).exists():
         raise ValueError("La parada no corresponde a revisión final: petición manual.")
     log = root / motor.LOG
@@ -85,20 +82,15 @@ def validar(root, version, motor):
     if not items:
         raise ValueError("No hay ítems de la versión solicitada.")
     for item in items:
-        if item["status"] not in ("completed", "cancelled"):
+        if item["status"] not in inventario.CERRADO:
             motivo = "bloqueo" if item["status"] == "blocked" else "trabajo pendiente"
             raise ValueError(f"{motivo}: {item['id']} ({item['status']}).")
-    pendientes = pendientes_cierre(root, version)
+    pendientes = pendientes_cierre(root, version, arquitectura=True)
     if pendientes:
         raise ValueError("Cierre pendiente de revisión:\n" + "\n".join(pendientes))
     review = root / f"docs/review/versions/{version}-revision.md"
     if not review.exists():
         raise ValueError("Falta la revisión final de versión.")
-    arq = root / f"docs/review/versions/{version}-arquitectura.md"
-    if not arq.exists():
-        raise ValueError("Falta la revisión de arquitectura.")
-    if motivo_informe(arq) != "":
-        raise ValueError(f"La revisión de arquitectura no está aprobada ({motivo_informe(arq)}).")
     product = root / motor.PRODUCTO.format(v=version)
     decision = motor.decision_producto(product)
     if product.exists() and decision != "APLICADA":
@@ -142,7 +134,7 @@ def publicar(root, rama, tag, cfg):
         raise RuntimeError(f"{tag} publicada; falta completar el cierre local: {error}") from error
 
 
-def cerrar(root, argumento, motor):
+def cerrar(root, argumento, motor, usuario="telegram"):
     """Atiende una orden ya autorizada y diferencia publicación y relanzamiento."""
     partes = argumento.split()
     if not partes or len(partes) > 2 or (len(partes) == 2 and partes[1] != "confirmo"):
@@ -151,16 +143,21 @@ def cerrar(root, argumento, motor):
     if not re.fullmatch(r"v\d+\.\d+(?:\.\d+)?", version):
         return "Uso: /cerrar vX.Y [confirmo]"
     if len(partes) == 1:
-        return resumen(root, version)
+        decision, _ = motor.intervencion.aprobacion(root, version, "cerrar y publicar")
+        mensaje = motor.intervencion.resultado(decision)
+        if decision.get("respuesta") != "no":
+            mensaje += f"\nPara ejecutar el cierre y publicar usa /cerrar {version} confirmo"
+        return f"{mensaje}\n{resumen(root, version)}\n/estado · /lanzar"
     try:
         rama, tag, cfg = validar(root, version, motor)
+        decision, _ = motor.intervencion.aprobacion(root, tag, "cerrar y publicar", "sí", usuario)
+        if decision.get("respuesta") != "sí":
+            return motor.intervencion.resultado(decision)
         publicar(root, rama, tag, cfg)
     except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as error:
         return f"No se completó el cierre: {error}"
     avisos = _avisos_fichas(root, tag)
-    pendientes = [
-        i for i in motor.backlog(root) if i["status"] not in ("completed", "cancelled") and motor.vkey(i["version"])
-    ]
+    pendientes = [i for i in motor.backlog(root) if i["status"] not in inventario.CERRADO and motor.vkey(i["version"])]
     if not pendientes:
         return f"{tag} publicada. FIN: no quedan tareas con versión pendientes.{avisos}"
     try:

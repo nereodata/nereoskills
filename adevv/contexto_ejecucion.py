@@ -13,6 +13,7 @@ POLITICA_BASE = (
 SUPERFICIES_CRITICAS = (
     "adevv/release_tools.py",
     "adevv/revisiones.py",
+    "adevv/inventario.py",
     "adevv/contexto_ejecucion.py",
     "adevv/store.py",
     "skills/orquestar/",
@@ -72,7 +73,7 @@ def toca_superficie_critica(root: Path, rutas) -> list[str]:
     patrones = superficies_criticas(root)
     tocadas = []
     for ruta in rutas or ():
-        norm = str(ruta).strip().replace("\\", "/").lstrip("./")
+        norm = str(ruta).strip().replace("\\", "/").removeprefix("./").lstrip("/")
         if not norm:
             continue
         if any(norm == p.rstrip("/") or norm.startswith(p.rstrip("/") + "/") or fnmatch(norm, p) for p in patrones):

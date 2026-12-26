@@ -2,7 +2,23 @@
 
 Todos los cambios relevantes de este proyecto se documentan en este archivo.
 
-## [Sin publicar]
+## [1.5.1] - 2026-12-26
+
+### Añadido
+
+- **T-ADV-0067**. Las fichas conservan el motivo y responsable de los cambios. Los avisos informativos permiten continuar y las excepciones requieren una única decisión desde el chat de origen o Telegram.
+
+### Corregido
+
+- **B-ADV-0068**. Autonomía adaptada a funcionalidades nuevas o existentes; intervención mínima suficiente y revisión del exceso de alcance.
+- **Compatibilidad y cierre**. Se conservan las preguntas históricas incorporadas, se detectan las rutas críticas con punto inicial y se exige un dictamen transversal válido.
+
+- **v1.5.1 · H-07 a H-09**. Artemisa impide reutilizar una aprobación para otra entrega individual. La publicación directa y Telegram comprueban el mismo dictamen de arquitectura. El resumen enlaza al informe sin anticipar el resultado.
+- **v1.5.1 · H-05 y H-06**. Las preguntas respetan el cierre de las fichas. Las respuestas reactivan también fichas UTF-8 con BOM y se pueden reintentar si falla la escritura.
+- **T-ADV-0070**. El diagrama de orquestación muestra la prioridad de las revisiones pendientes al reanudar el bucle y los bloqueos que impiden cerrar la versión.
+- **T-ADV-0069**. El README aclara cuándo se confirma una entrega y cómo reanudar la revisión pendiente tras una ejecución individual.
+- **T-ADV-0068**. Las entregas individuales quedan pendientes de revisión independiente. El motor conserva cada dictamen y explica cómo resolver informes ausentes o asignados a otra ficha.
+- **T-ADV-0066**. El bucle y las órdenes individuales comprueban la carpeta principal, la rama y la versión de la ficha. El cierre detecta inventarios incompletos y pendientes de versiones anteriores.
 
 ## [1.5.0] - 2026-12-26
 

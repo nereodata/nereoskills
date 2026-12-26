@@ -14,7 +14,7 @@ Agrupa y registra cambios de forma funcional y estructurada.
 ## 📋 Pasos
 
 ### 1. Validar
-- Rama: `release/vX.Y` o `hotfix/vX.Y.Z` (advertir si es `main`).
+- Para cambios de desarrollo en la copia principal, ejecuta `adevv comprobar` y, si hay una ficha concreta, `adevv comprobar <ID>`. Si falla, conserva las ediciones e indica el motivo antes de continuar. Las altas y aperturas siguen su propia validación.
 
 ### 2. Agrupar y Proponer
 - Cambios por funcionalidad/componente.

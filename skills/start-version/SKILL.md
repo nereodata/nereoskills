@@ -12,7 +12,7 @@ Esta skill formaliza la apertura de un nuevo bloque funcional (release), creando
 ## Pasos de la Skill
 
 ### 1. Validación Previa
-- Trabaja desde la carpeta principal del repositorio. Usa un worktree únicamente si el usuario ha pedido desarrollo paralelo de forma explícita.
+- Trabaja desde la carpeta principal del repositorio. Si se pide desarrollo paralelo en otra copia, detén esa operación hasta que el usuario decida cómo proceder.
 - Verificar que la rama activa es `main`.
 - Verificar que no hay cambios pendientes (staged, unstaged o untracked relevantes).
 - Verificar que la versión anterior está cerrada, integrada y etiquetada en `main`. Los commits de planificación posteriores al tag pueden formar parte de la nueva rama.
@@ -23,7 +23,8 @@ Esta skill formaliza la apertura de un nuevo bloque funcional (release), creando
 - Usar la versión solicitada o la próxima versión del plan si el usuario pide la siguiente. Si no hay versión planificada, usar el siguiente incremento minor.
 - Validar que el formato es `vX.Y` (sin patch, el patch siempre arranca en `.0`).
 - Validar que la versión target es superior a la actual.
-- Ejecutar `adevv fichas-pendientes vX.Y` desde `main`. Si aparecen fichas de la versión en otros worktrees, incluir el aviso en el resumen de apertura para que se puedan integrar sus commits o recuperar las que aún estén sin commit.
+- Ejecutar `adevv comprobar --abrir vX.Y` desde `main`. Si falla, detener la apertura y comunicar el motivo. Conservar los pendientes de versiones anteriores hasta que se resuelvan o se decida expresamente su destino.
+- Antes de abrir, ejecuta `adevv orquestar --aprobacion vX.Y abrir`. Si el usuario pidió explícitamente esa apertura, añade `--decision sí`. En otro caso muestra la solicitud en el chat de origen y acepta una sola respuesta por ese chat o Telegram según /orquestar. Continúa únicamente cuando la consulta devuelva 0. En modo orquestado ya lo comprueba el motor.
 
 ### 3. Creación de la Rama
 - Crear la rama: `git checkout -b release/vX.Y`.

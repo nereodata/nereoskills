@@ -414,6 +414,13 @@ def responder(root, usuario, texto, autorizados):
     """Respuesta a un mensaje, o None si el usuario no está autorizado."""
     if str(usuario).strip() not in autorizados:
         return None
+    try:
+        return _responder_autorizado(root, usuario, texto, autorizados)
+    except motor.intervencion.RegistroError as error:
+        return firmar(str(error))
+
+
+def _responder_autorizado(root, usuario, texto, autorizados):
     comando, _, argumento = texto.strip().partition(" ")
     comando, argumento = comando.split("@")[0].lower(), argumento.strip()
     if comando in ("/estado", "/status"):
@@ -423,7 +430,7 @@ def responder(root, usuario, texto, autorizados):
     elif comando in ("/responder", "/reply", "/answer", "/desbloquear", "/unblock"):
         resp = motor.responder_pregunta(root, usuario, argumento, autorizados)
     elif comando == "/cerrar":
-        resp = motor.cargar_cierre_version().cerrar(root, argumento, motor)
+        resp = motor.cargar_cierre_version().cerrar(root, argumento, motor, usuario)
     elif comando in ("/agentes", "/agents"):
         resp = motor.informe_agentes(root)
     elif comando in ("/parar", "/stop"):
@@ -435,7 +442,7 @@ def responder(root, usuario, texto, autorizados):
     elif comando in ("/lanzar", "/run"):
         if motor.pid_vivo(root):
             return firmar("El bucle ya está en marcha.")
-        estado = motor.estado(root, "docs/requirements")
+        estado = motor._estado_visible(root, "docs/requirements")
         try:
             motor.en_fondo(root, argumentos=[])
         except SystemExit as error:

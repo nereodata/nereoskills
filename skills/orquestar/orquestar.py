@@ -27,10 +27,19 @@ if str(_REPO_ROOT) not in sys.path and (_REPO_ROOT / "adevv").is_dir():
     sys.path.insert(0, str(_REPO_ROOT))
 
 from adevv import backlog as altas_backlog  # noqa: E402
-from adevv import contexto_ejecucion, entrega, registro_metricas, revision_documental, supervision, yaml_lite  # noqa: E402
+from adevv import (
+    contexto_ejecucion,
+    entrega,
+    inventario,
+    registro_metricas,
+    revision_documental,
+    supervision,
+    yaml_lite,
+)  # noqa: E402
 from adevv.release_tools import motivo_apertura  # noqa: E402
 from adevv.revisiones import (  # noqa: E402
     EVIDENCIAS,
+    archivar_informe,
     carpetas_maestras,
     clave_version,
     declaracion,
@@ -38,11 +47,14 @@ from adevv.revisiones import (  # noqa: E402
     evidencia_vigente,
     extraer_hallazgos_version,
     huella_producto,
+    motivo_arquitectura,
     motivo_informe,
     motivo_revision,
     nombre_version,
     pide_humano,
     registrar_evidencia,
+    sellar_informe,
+    ultima_reparacion,
 )
 from adevv import store as _adevv_store  # noqa: E402
 
@@ -101,7 +113,7 @@ TELEGRAM_SESIONES = "orquestar_telegram.json"
 PROMPT_FILE_DEFAULT = "orquestar_prompt.txt"
 PRODUCTO = "docs/review/versions/{v}-producto.md"
 _GATEWAY_SOLO_AVISOS = "las credenciales globales solo se usan para avisos; configura .env en el proyecto para escuchar"
-CERRADO = {"completed", "cancelled", "superseded", "rejected"}
+CERRADO = inventario.CERRADO
 FUERA = CERRADO | {"blocked"}
 PROPIOS = (
     METRICAS,
@@ -441,12 +453,11 @@ def backlog_dirs(root: Path) -> tuple[Path, Path]:
 def fichero_de(root: Path, iid: str) -> Path | None:
     if not iid:
         return None
-    patron = re.compile(rf"^{re.escape(iid)}(?:[-.]|$)")
     for carpeta in backlog_dirs(root):
         if not carpeta.is_dir():
             continue
         for f in sorted(carpeta.glob("*.md")):
-            if patron.match(f.stem) or str(frontmatter(f).get("id") or "") == iid:
+            if str(frontmatter(f).get("id") or "") == iid:
                 return f
     return None
 
@@ -455,38 +466,32 @@ def backlog(root: Path, *, carpetas: tuple[Path, Path] | None = None) -> list[di
     root = Path(root)
     tasks_dir, bugs_dir = carpetas if carpetas is not None else backlog_dirs(root)
     items = []
-    for carpeta, paso_def in ((bugs_dir, "bug-fix"), (tasks_dir, "task-dev")):
-        if not carpeta.is_dir():
-            continue
-        for f in sorted(carpeta.glob("*.md")):
-            fm = frontmatter(f)
-            iid = str(fm.get("id") or "").strip()
-            if not iid or fm.get("parent_id"):
-                continue
-            deps = fm.get("depende_de")
-            if isinstance(deps, str):
-                deps = [deps] if deps.strip() else []
-            elif not isinstance(deps, list):
-                deps = []
-            try:
-                peso = int(fm.get("weight", 100))
-            except (TypeError, ValueError):
-                peso = 100
-            items.append(
-                {
-                    "id": iid,
-                    "title": str(fm.get("title") or iid),
-                    "version": str(fm.get("version") or "").strip(),
-                    "status": str(fm.get("status") or "backlog").strip().lower(),
-                    "paso": "bug-fix" if iid.startswith("B-") else paso_def,
-                    "dificultad": str(fm.get("dificultad") or "media").strip().lower(),
-                    "weight": peso,
-                    "depende_de": [str(d).strip() for d in deps if str(d).strip()],
-                    "pendiente_de": str(fm.get("pendiente_de") or "").strip(),
-                    "suite_huella_fallo": fm.get("suite_huella_fallo"),
-                    "path": f,
-                }
-            )
+    for iid, (f, fm) in inventario.fichas(root, (bugs_dir, tasks_dir), frontmatter).items():
+        paso_def = "bug-fix" if f.parent == bugs_dir else "task-dev"
+        deps = fm.get("depende_de")
+        if isinstance(deps, str):
+            deps = [deps] if deps.strip() else []
+        elif not isinstance(deps, list):
+            deps = []
+        try:
+            peso = int(fm.get("weight", 100))
+        except (TypeError, ValueError):
+            peso = 100
+        items.append(
+            {
+                "id": iid,
+                "title": str(fm.get("title") or iid),
+                "version": str(fm.get("version") or "").strip(),
+                "status": str(fm.get("status") or "backlog").strip().lower(),
+                "paso": "bug-fix" if iid.startswith("B-") else paso_def,
+                "dificultad": str(fm.get("dificultad") or "media").strip().lower(),
+                "weight": peso,
+                "depende_de": [str(d).strip() for d in deps if str(d).strip()],
+                "pendiente_de": str(fm.get("pendiente_de") or "").strip(),
+                "suite_ronda": fm.get("suite_ronda"),
+                "path": f,
+            }
+        )
     return items
 
 
@@ -553,11 +558,6 @@ def _producto_activa(root: Path, version: str) -> bool:
     return False
 
 
-def _version_con_recuperacion_suite(items: list[dict], version: str) -> bool:
-    vk = vkey(version)
-    return any(i["status"] == "completed" and i["suite_huella_fallo"] and vkey(i["version"]) == vk for i in items)
-
-
 def estado(root: Path, docs: str = "docs/requirements") -> tuple:
     """Deduce del disco la siguiente acción sin efectos secundarios."""
     root = Path(root)
@@ -568,6 +568,15 @@ def estado(root: Path, docs: str = "docs/requirements") -> tuple:
 
     if not (root / "task_config.yaml").is_file():
         return ("PARAR", "Falta task_config.yaml en la raíz del proyecto.")
+
+    try:
+        cfg = inventario.configuracion(root)
+        carpetas = carpetas_maestras(root, cfg)
+        items = backlog(root, carpetas=carpetas)
+        rama_actual = git("branch", "--show-current", cwd=root)
+        activa = None if rama_actual == "main" else inventario.comprobar_rama(rama_actual, cfg)
+    except (ValueError, OSError, entrega.EntregaError) as error:
+        return ("PARAR", str(error))
 
     docs_dir = root / docs
     if (docs_dir / "requirements.md").is_file():
@@ -583,39 +592,40 @@ def estado(root: Path, docs: str = "docs/requirements") -> tuple:
         if not (docs_dir / "work_plan.md").is_file():
             return ("PASO", "work-plan", None)
 
-    carpetas = backlog_dirs(root)
-    items = backlog(root, carpetas=carpetas)
-    if (docs_dir / "requirements.md").is_file() and not items:
+    if activa is None and (docs_dir / "requirements.md").is_file() and not items:
         return ("PASO", "work-plan", None)
-    errs = errores_dependencias(items)
+    if activa is None:
+        abiertas = [vkey(i["version"]) for i in items if vkey(i["version"]) and i["status"] not in CERRADO]
+        if not abiertas:
+            return ("FIN", "No quedan tareas con versión pendientes.")
+        v = nombre_version(min(abiertas))
+        motivo = motivo_apertura(root, rama_actual, v)
+        return ("PARAR", motivo) if motivo else ("PASO", "start-version", v)
+
+    vk = activa
+    v = nombre_version(vk)
+    anteriores = [
+        i["id"] for i in items if i["status"] not in CERRADO and vkey(i["version"]) and vkey(i["version"]) < vk
+    ]
+    if anteriores:
+        return ("PARAR", f"Trabajo pendiente anterior a {v}: {', '.join(anteriores)}.")
+    errs = errores_dependencias([i for i in items if not vkey(i["version"]) or vkey(i["version"]) <= vk])
     if errs:
         return ("PARAR", f"Dependencias inválidas en el backlog: {'; '.join(errs)}")
 
-    abiertas = sorted({vkey(i["version"]) for i in items if vkey(i["version"]) and i["status"] not in CERRADO})
-    rama_actual = git("branch", "--show-current", cwd=root)
-    if rama_actual.startswith(("release/", "hotfix/")):
-        vk_rama = vkey(rama_actual.split("/", 1)[1])
-        if vk_rama and any(vkey(i["version"]) == vk_rama for i in items) and (not abiertas or vk_rama <= abiertas[0]):
-            abiertas = [vk_rama, *[x for x in abiertas if x != vk_rama]]
-
-    if not abiertas:
-        return ("FIN", "No quedan tareas con versión pendientes.")
-
-    vk = abiertas[0]
-    v = nombre_version(vk)
-    prefijos_validos = (f"release/{v}", f"hotfix/{v}", f"release/v{vk[0]}.{vk[1]}")
-    if not rama_actual or not any(rama_actual == p for p in prefijos_validos):
-        motivo = motivo_apertura(root, rama_actual, v)
-        if motivo:
-            return ("PARAR", motivo)
-        return ("PASO", "start-version", v)
-
     suyas = [i for i in items if vkey(i["version"]) == vk]
+    if not suyas:
+        return ("PARAR", f"No hay fichas para la versión activa {v}. Revisa el inventario local.")
     por_id = {i["id"]: i for i in items}
 
-    # 1. Revisiones pendientes sobre ítems ya completados (solo superficies críticas o con informe rechazado)
+    # 1. La implementación completada requiere dictamen independiente o exención explícita.
     for item in suyas:
-        if item["status"] == "completed" and motivo_revision(root, item["id"], item["path"], carpetas):
+        if item["status"] != "completed":
+            continue
+        motivo = motivo_revision(root, item["id"], item["path"], datos=item)
+        if motivo.startswith("el informe corresponde"):
+            return ("PARAR", f"{item['id']}: {motivo}. Conserva ambos trabajos y comprueba la ruta del dictamen.")
+        if motivo:
             return ("PASO", "revisar-tarea", item["id"], rama_actual)
 
     # 2. Siguiente tarea o bug elegible (en curso primero, luego bugs, luego por weight)
@@ -656,9 +666,7 @@ def estado(root: Path, docs: str = "docs/requirements") -> tuple:
 
     # 4. Cierre de versión: revisión transversal y producto opcional
     arq = root / f"docs/review/versions/{v}-arquitectura.md"
-    if not arq.is_file():
-        return ("PASO", "revisar-version", v, rama_actual)
-    mot_arq = motivo_informe(arq)
+    mot_arq = motivo_arquitectura(arq, suyas, v)
     if mot_arq == "informe rechazado":
         pregunta_pend = intervencion.pendiente_para(root, v)
         if pregunta_pend:
@@ -672,10 +680,6 @@ def estado(root: Path, docs: str = "docs/requirements") -> tuple:
         return ("PASO", "resolver-version", v, rama_actual)
     if mot_arq:
         return ("PASO", "revisar-version", v, rama_actual)
-    if _version_con_recuperacion_suite(suyas, v):
-        _, huella_arq = declaracion(arq.read_text(encoding="utf-8"))
-        if huella_arq != huella_producto(root):
-            return ("PASO", "revisar-version", v, rama_actual)
 
     informe_prod = root / PRODUCTO.format(v=v)
     if _producto_activa(root, v) and not informe_prod.is_file():
@@ -734,7 +738,8 @@ def construir_prompt_paso(root: Path, paso: str, arg: str | None) -> str:
     args_str = f' con "{arg}"' if arg else ""
     cuerpo = (
         f'Ejecuta en modo orquestado el paso "{paso}"{args_str}. '
-        'No hagas preguntas salvo bloqueo real externo (`adevv orquestar --preguntar <ID> "<pregunta>"`). '
+        "Usa --preguntar solo ante un bloqueo externo real. Comunica decisiones delicadas con --avisar. "
+        "Deja las excepciones sin ejecutar hasta que el usuario las apruebe. "
         'Verifica con `adevv orquestar --verificar "<comando de pruebas>"` y, si necesitas invocar a Hades manualmente, usa `adevv orquestar --agente hades`.'
     )
     aviso_fuente = (
@@ -1011,6 +1016,8 @@ def _invocar_con_reservas(
             base_cmd = [exe] + [(mandato if tok == "{prompt}" else tok) for tok in plantilla_actual[1:]]
             cmd = con_modelo(base_cmd, harness, cand)
             entrada = None if "{prompt}" in plantilla_actual[1:] else mandato
+            metricas_paso = root / METRICAS
+            inicio = metricas_paso.stat().st_size if metricas_paso.exists() else 0
             try:
                 return lanzar(
                     cmd,
@@ -1027,6 +1034,9 @@ def _invocar_con_reservas(
                 )
             except OSError as exc:
                 return 1, {"sin_arranque": True}, f"Fallo de arranque: {exc}"
+            finally:
+                if not os.environ.get("ORQUESTAR_PASO"):
+                    _comunicar_avisos(root, inicio)
 
         codigo, m, salida = invocar_hilo(sesion)
         if sesiones is not None and sesion and codigo and supervision.sesion_perdida(salida):
@@ -1146,6 +1156,13 @@ def _restaurar_informe(ruta: Path, anterior: bytes | None) -> None:
         ruta.write_bytes(anterior)
 
 
+def _comprobar_objetivo(root, iid):
+    if vkey(iid):
+        inventario.comprobar_trabajo(root, version=iid)
+    else:
+        inventario.comprobar_trabajo(root, iid)
+
+
 def _invocar_supervisado(
     root, rol, paso, iid, mandato, reintentos, *, ref=None, informes=(), sesiones=None, prompt_reanudacion=None
 ):
@@ -1200,6 +1217,11 @@ def _invocar_supervisado(
 
         if ref:
             entrega.verificar_referencia(root, ref)
+        if (root / ".git").exists() and iid and paso != "start-version":
+            try:
+                _comprobar_objetivo(root, iid)
+            except (ValueError, OSError) as error:
+                raise entrega.EntregaError(str(error)) from error
         for ruta, anterior in informes:
             entrega.comprobar_ruta(root, ruta)
             _restaurar_informe(ruta, anterior)
@@ -1225,32 +1247,121 @@ def _invocar_supervisado(
         )
 
 
+def _conservar_pendiente(ruta, anterior):
+    """Aparta una edición sin autoridad para sustituir el informe y conserva ambos textos."""
+    if ruta.is_file():
+        with tempfile.NamedTemporaryFile(
+            dir=ruta.parent, prefix=ruta.name + ".", suffix=".pendiente", delete=False
+        ) as copia:
+            copia.write(ruta.read_bytes())
+        print(f"[orquestar] Revisión sin confirmar guardada en {copia.name}", flush=True)
+    _restaurar_informe(ruta, anterior)
+
+
+def _dictamen_individual(root, iid, ficha, informe, anterior, salida, *, completada_al_inicio):
+    """Admite solo el informe nuevo de Hades o su respuesta formal de esta invocación."""
+    actual = informe.read_bytes() if informe.is_file() else None
+    if actual == anterior:
+        if not _dictamen_explicito(salida or ""):
+            return ""
+        informe.parent.mkdir(parents=True, exist_ok=True)
+        informe.write_text(salida.strip() + "\n", encoding="utf-8")
+    try:
+        if informe.is_file():
+            datos = frontmatter(ficha)
+            avance = not completada_al_inicio or datos.get("status") != "completed"
+            veredicto, _ = sellar_informe(
+                root, informe, iid, None if avance else anterior, ronda=datos.get("suite_ronda")
+            )
+            if veredicto and avance:
+                (copia,) = archivar_informe(root, informe, informe.read_bytes(), avance=True)
+                _restaurar_informe(informe, anterior)
+                print(f"[orquestar] {iid}: revisión de avance guardada en {copia}. Falta revisar la entrega.")
+                return ""
+            if veredicto:
+                return veredicto
+    except (OSError, ValueError, entrega.EntregaError):
+        _conservar_pendiente(informe, anterior)
+        raise
+    _conservar_pendiente(informe, anterior)
+    return ""
+
+
+def _reabrir_por_rechazo(root, ficha, informe, motivo_humano):
+    ruta = informe.relative_to(root).as_posix()
+    if motivo_humano:
+        intervencion._actualizar_estado_ficha(
+            ficha, "blocked", "humano", f"Hades solicitó intervención humana en {ruta}."
+        )
+    else:
+        intervencion._actualizar_estado_ficha(ficha, "in_progress", nota=f"Hades rechazó la entrega. Ver {ruta}.")
+
+
 def agente(root: Path, rol: str, prompt: str, reintentos_arnes=None) -> int:
     """Invoca un rol (p. ej. hades) directamente desde CLI y registra sus métricas."""
     root = Path(root)
-    excluir(root)
     paso = os.environ.get("ORQUESTAR_PASO", "manual")
     iid = os.environ.get("ORQUESTAR_ID", "")
+    if not iid and (match := re.search(r"\b[TB]-[A-Z0-9]+(?:-[A-Z0-9]+)*-\d+\b", prompt)):
+        iid = match[0]
+    try:
+        if iid or rol == "artemisa" and (root / "task_config.yaml").is_file():
+            _comprobar_objetivo(root, iid)
+        elif (root / ".git").exists():
+            inventario.comprobar_principal(root)
+    except (ValueError, OSError, entrega.EntregaError) as error:
+        print(f"[orquestar] PARAR: {error}", file=sys.stderr)
+        return 1
+    excluir(root)
     mandato = construir_prompt_agente(root, rol, prompt)
-    inf = root / "docs" / "review" / "code_reviews" / f"{iid}-code-review.md" if iid and rol == "hades" else None
-    if inf:
-        entrega.comprobar_ruta(root, inf)
-    anterior = inf.read_bytes() if inf and inf.is_file() else None
-    codigo, m, salida = _invocar_supervisado(
-        root, rol, paso, iid, mandato, reintentos_arnes, informes=[(inf, anterior)] if inf else []
-    )
-    if inf:
-        entrega.comprobar_ruta(root, inf)
+    ficha = fichero_de(root, iid) if iid and not vkey(iid) else None
+    informe = root / f"docs/review/code_reviews/{iid}-code-review.md" if ficha else None
+    completada_al_inicio = rol == "hades" and frontmatter(ficha).get("status") == "completed"
+    if ficha and rol == "artemisa":
+        mandato += "\nDeja la implementación verificada y la revisión independiente pendiente. No edites dictámenes."
     veredicto = None
-    if codigo != 0 or m.get("sin_cuota"):
-        if inf:
-            _restaurar_informe(inf, anterior)
-    else:
-        veredicto, _ = declaracion(salida)
-        if not veredicto and inf and inf.is_file():
-            actual = inf.read_bytes()
-            if actual != anterior:
-                veredicto, _ = declaracion(actual.decode("utf-8", errors="replace"))
+    try:
+        protegidos = {}
+        if informe:
+            for ruta in (informe, informe.with_name(f"{iid}-replanteamiento.md")):
+                entrega.comprobar_ruta(root, ruta)
+                protegidos[ruta] = ruta.read_bytes() if ruta.is_file() else None
+            if rol == "artemisa" and not motivo_revision(root, iid, ficha):
+                raise ValueError(
+                    f"{iid} ya tiene una revisión válida. Registra el trabajo adicional en una nueva ficha."
+                )
+        codigo, m, salida = _invocar_supervisado(
+            root,
+            rol,
+            paso,
+            iid,
+            mandato,
+            reintentos_arnes,
+            informes=[(informe, protegidos[informe])] if informe and rol == "hades" else [],
+        )
+        for ruta, anterior in protegidos.items():
+            entrega.comprobar_ruta(root, ruta)
+            if ruta == informe and rol == "hades":
+                if codigo or m.get("sin_cuota"):
+                    _restaurar_informe(ruta, anterior)
+                else:
+                    veredicto = _dictamen_individual(
+                        root, iid, ficha, ruta, anterior, salida, completada_al_inicio=completada_al_inicio
+                    )
+            elif (ruta.read_bytes() if ruta.is_file() else None) != anterior:
+                _conservar_pendiente(ruta, anterior)
+                print(f"[orquestar] {iid}: {rol} no puede sustituir {ruta.name}. Revisa la edición apartada.")
+                codigo = 1
+        if not ficha and rol == "hades" and not codigo and not m.get("sin_cuota"):
+            veredicto, _ = declaracion(salida)
+        if ficha and veredicto == "RECHAZADO" and frontmatter(ficha).get("status") == "completed":
+            entrega.comprobar_ruta(root, ficha)
+            motivo_humano = supervision.motivo_humano(0, informe.read_text(encoding="utf-8"))
+            _reabrir_por_rechazo(root, ficha, informe, motivo_humano)
+            print(f"[orquestar] {iid}: {motivo_humano or 'Corrige los hallazgos antes de volver a revisar.'}")
+    except (OSError, ValueError, entrega.EntregaError) as error:
+        print(f"[orquestar] PARAR: {error}", file=sys.stderr)
+        return 1
     if not m.get("sin_cuota"):
         registrar(
             root,
@@ -1267,42 +1378,26 @@ def agente(root: Path, rol: str, prompt: str, reintentos_arnes=None) -> int:
         )
     if salida:
         print(salida, flush=True)
+    if ficha and frontmatter(ficha).get("status") == "completed" and (motivo := motivo_revision(root, iid, ficha)):
+        print(
+            f"[orquestar] {iid}: implementación completada, revisión pendiente ({motivo}). "
+            "Comprueba los cambios locales y reanuda revisar-tarea con adevv orquestar."
+        )
     return codigo
-
-
-def _sellar_y_commitear_informe(
-    root: Path,
-    ruta_informe: Path,
-    mensaje_commit: str,
-    extras: list[Path] | None = None,
-    *,
-    renovar_huella: bool = False,
-    referencia=None,
-) -> str:
-    """Asegura huella de producto en el informe de Hades y realiza commit directo desde Python."""
-    if not ruta_informe.is_file():
-        return ""
-    texto = ruta_informe.read_text(encoding="utf-8", errors="replace")
-    veredicto, huella_existente = declaracion(texto)
-    if not veredicto:
-        return ""
-    huella = huella_producto(root)
-    if not huella_existente or (renovar_huella and huella_existente != huella):
-        lineas = texto.splitlines()
-        sello = f"Producto revisado: {huella}"
-        if len(lineas) > 1 and lineas[1].strip().startswith("Producto revisado:"):
-            lineas[1] = sello
-        else:
-            lineas.insert(1, sello)
-        ruta_informe.write_text("\n".join(lineas) + "\n", encoding="utf-8")
-    if referencia:
-        entrega.confirmar(root, referencia, mensaje_commit, permitidas={ruta_informe, *(extras or [])})
-    return veredicto
 
 
 def _asegurar_revision_version(root: Path, version: str) -> Path:
     rev_path = root / f"docs/review/versions/{version}-revision.md"
-    if not rev_path.is_file():
+    enlace = f"- [Revisión transversal]({version}-arquitectura.md)"
+    if rev_path.is_file():
+        # Los resúmenes antiguos anticipaban la aprobación. Conserva intactas las notas y los saltos de línea.
+        anterior = f"- Revisión transversal aprobada en `docs/review/versions/{version}-arquitectura.md`."
+        original = rev_path.read_bytes()
+        patron = rb"(?m)^" + re.escape(anterior.encode()) + rb"(?=\r?$)"
+        actualizado = re.sub(patron, enlace.encode(), original, count=1)
+        if actualizado != original:
+            rev_path.write_bytes(actualizado)
+    else:
         rev_path.parent.mkdir(parents=True, exist_ok=True)
         cerrados = [
             f"- **{i['id']}**: {i['title']}"
@@ -1311,8 +1406,7 @@ def _asegurar_revision_version(root: Path, version: str) -> Path:
         ]
         cuerpo = "\n".join(cerrados) or "- Sin tareas adicionales registradas."
         rev_path.write_text(
-            f"# Revisión final {version}\n\n## Tareas completadas\n{cuerpo}\n\n"
-            f"## Validación funcional\n- Revisión transversal aprobada en `docs/review/versions/{version}-arquitectura.md`.\n",
+            f"# Revisión final {version}\n\n## Tareas completadas\n{cuerpo}\n\n## Validación funcional\n{enlace}\n",
             encoding="utf-8",
         )
     return rev_path
@@ -1384,6 +1478,36 @@ def _confirmar_rechazo_version(root, version, rama, *, escalar=True):
     return ""
 
 
+def _reabrir_correccion_documental(root, alta, texto):
+    """Confirmar juntos la reapertura y el traslado de los dictámenes al historial."""
+    ref = entrega.iniciar(root, alta.rama)
+    entrega.comprobar_ruta(root, alta.ficha)
+    anteriores = {alta.ficha: alta.ficha.read_bytes()}
+    copias = []
+    try:
+        for tipo in ("code-review", "replanteamiento"):
+            informe = root / f"docs/review/code_reviews/{alta.id}-{tipo}.md"
+            entrega.comprobar_ruta(root, informe)
+            if informe.is_file():
+                anteriores[informe] = informe.read_bytes()
+                copias.extend(archivar_informe(root, informe, anteriores[informe]))
+                informe.unlink()
+        alta.ficha.write_bytes(texto.encode("utf-8"))
+        entrega.confirmar(
+            root,
+            ref,
+            f"docs(plan): [{alta.id}] reabrir corrección documental",
+            permitidas={*anteriores, *copias},
+        )
+    except (OSError, ValueError, entrega.EntregaError):
+        entrega.verificar_referencia(root, ref)
+        for ruta, contenido in anteriores.items():
+            _restaurar_informe(ruta, contenido)
+        for copia in copias:
+            copia.unlink(missing_ok=True)
+        raise
+
+
 def _registrar_correcciones_documentales(revision, correcciones):
     root, version = revision.root, revision.version
     antes = {item["id"]: item for item in backlog(root)}
@@ -1428,10 +1552,14 @@ def _registrar_correcciones_documentales(revision, correcciones):
                             cabecera,
                             flags=re.M,
                         )
-                        texto = cabecera + separador + cuerpo.rstrip() + "\n\n" + detalle
-                        altas.actualizar(
-                            alta.ficha, alta.id, texto, f"docs(plan): [{alta.id}] reabrir corrección documental"
+                        texto = (
+                            cabecera
+                            + separador
+                            + cuerpo.rstrip()
+                            + "\n\nAdevv reabre la corrección por revisión documental.\n\n"
+                            + detalle
                         )
+                        _reabrir_correccion_documental(root, alta, texto)
                         pendientes.append(alta.id)
     except altas_backlog.AltaError as exc:
         raise entrega.EntregaError(f"No se pudo registrar la corrección documental: {exc}") from exc
@@ -1518,9 +1646,7 @@ def _ejecutar_revision_directa(
     root: Path, paso: str, arg: str | None, rama: str, reintentos_arnes=None, *, sesiones=None
 ) -> tuple[str, dict]:
     """Invoca directamente a Hades desde Python sin agente secretario intermedio."""
-    renovar_huella = (
-        paso == "revisar-version" and arg is not None and _version_con_recuperacion_suite(backlog(root), arg)
-    )
+    ronda = ultima_reparacion(backlog(root), arg) if paso == "revisar-version" else None
     if paso == "revisar-plataforma":
         destino = root / "docs/requirements/platform_review.md"
         prompt = (
@@ -1531,7 +1657,7 @@ def _ejecutar_revision_directa(
     elif paso == "revisar-tarea":
         destino = root / f"docs/review/code_reviews/{arg}-code-review.md"
         ficha = fichero_de(root, arg)
-        renovar_huella = bool(frontmatter(ficha).get("suite_huella_fallo"))
+        ronda = frontmatter(ficha).get("suite_ronda")
         rel_ficha = ficha.relative_to(root).as_posix() if ficha else arg
         prompt = f"Aplica review-code y revisa los cambios de `{arg}` (`{rel_ficha}`). "
         msg = f"docs(review): [{arg}] - registrar revision de codigo de Hades"
@@ -1546,7 +1672,9 @@ def _ejecutar_revision_directa(
     referencia = entrega.iniciar(root, rama) if (root / ".git").exists() else None
     entrega.comprobar_ruta(root, destino)
     bytes_antes = destino.read_bytes() if destino.is_file() else None
-    requiere_dictamen_nuevo = renovar_huella and bytes_antes is not None
+    requiere_dictamen_nuevo = (
+        bytes_antes is not None and motivo_informe(destino, arquitectura=paso == "revisar-version") == ""
+    )
     with contextlib.ExitStack() as pila:
         destino_nuevo = destino
         if requiere_dictamen_nuevo:
@@ -1585,6 +1713,8 @@ def _ejecutar_revision_directa(
         entrega.comprobar_ruta(root, destino)
         entrega.comprobar_ruta(root, destino_nuevo)
         archivo_cambio = destino_nuevo.is_file() and destino_nuevo.read_bytes() != bytes_antes
+        if destino_nuevo != destino:
+            _restaurar_informe(destino, bytes_antes)
         if destino_nuevo != destino and destino_nuevo.is_file():
             informe_nuevo = destino_nuevo.read_text(encoding="utf-8", errors="replace")
             archivo_cambio = codigo == 0 and not m.get("sin_cuota") and _dictamen_explicito(informe_nuevo)
@@ -1608,6 +1738,7 @@ def _ejecutar_revision_directa(
             destino.write_text(salida.strip() + "\n", encoding="utf-8")
             archivo_cambio = True
         else:
+            _restaurar_informe(destino, bytes_antes)
             registrar(
                 root,
                 {
@@ -1623,15 +1754,26 @@ def _ejecutar_revision_directa(
             )
             return "SIN_PROGRESO", m
 
-    extras = []
-    if paso == "revisar-version" and arg:
-        entrega.comprobar_ruta(root, root / f"docs/review/versions/{arg}-revision.md")
-        extras.append(_asegurar_revision_version(root, str(arg)))
     try:
-        veredicto = _sellar_y_commitear_informe(
-            root, destino, msg, extras=extras, renovar_huella=renovar_huella, referencia=referencia
+        veredicto, historico = sellar_informe(
+            root,
+            destino,
+            arg if paso == "revisar-tarea" else None,
+            bytes_antes,
+            ronda=ronda,
+            commit=referencia[1] if referencia else None,
+            arquitectura=paso == "revisar-version",
         )
-    except entrega.EntregaError:
+        if not veredicto:
+            _restaurar_informe(destino, bytes_antes)
+        else:
+            permitidas = {destino, *historico}
+            if paso == "revisar-version" and arg:
+                entrega.comprobar_ruta(root, root / f"docs/review/versions/{arg}-revision.md")
+                permitidas.add(_asegurar_revision_version(root, str(arg)))
+            if referencia:
+                entrega.confirmar(root, referencia, msg, permitidas=permitidas)
+    except (OSError, ValueError, entrega.EntregaError):
         if (
             referencia
             and git("rev-parse", "HEAD", cwd=root) == referencia[1]
@@ -1639,12 +1781,7 @@ def _ejecutar_revision_directa(
         ):
             entrega.comprobar_ruta(root, destino)
             if destino.is_file() and destino.read_bytes() != bytes_antes:
-                with tempfile.NamedTemporaryFile(
-                    dir=destino.parent, prefix=destino.name + ".", suffix=".pendiente", delete=False
-                ) as respaldo:
-                    respaldo.write(destino.read_bytes())
-                _restaurar_informe(destino, bytes_antes)
-                print(f"[orquestar] Revisión sin confirmar guardada en {respaldo.name}", flush=True)
+                _conservar_pendiente(destino, bytes_antes)
         raise
     registrar(
         root,
@@ -1667,14 +1804,45 @@ def _ejecutar_revision_directa(
     return "SIN_PROGRESO", m
 
 
+def _exencion_revision(root, ficha, fm, cambios, criticas_iniciales):
+    """Solo eximir entregas completas bajo las mismas reglas de principio a fin."""
+    iid = fm["id"]
+    informe = root / f"docs/review/code_reviews/{iid}-code-review.md"
+    rutas = cambios.keys() - {ficha.relative_to(root).as_posix()}
+    if (
+        criticas_iniciales is None
+        or fm["status"] != "completed"
+        or fm.get("suite_huella_fallo")
+        or not rutas
+        or informe.exists()
+        or informe.relative_to(root).as_posix() in cambios
+        or criticas_iniciales != contexto_ejecucion.superficies_criticas(root)
+        or contexto_ejecucion.toca_superficie_critica(root, rutas)
+        or intervencion.respuestas_para(root, iid)
+    ):
+        return None
+    for ruta in rutas:
+        entrega.comprobar_ruta(root, root / ruta)
+    entrega.comprobar_ruta(root, informe)
+    informe.parent.mkdir(parents=True, exist_ok=True)
+    with informe.open("x", encoding="utf-8") as archivo:
+        archivo.write("**Veredicto:** N/A\nMotivo: entrega fuera de superficies críticas.\n")
+    sellar_informe(root, informe, iid, None)
+    return informe
+
+
 def _ejecutar_paso(root, rol, paso, arg, rama, prompt, docs, reintentos_arnes=None, *, sesiones=None):
     """El agente edita. El padre valida la entrega y se ocupa de Git."""
     semilla = root / docs / "requirements.md" if paso == "ciclo-requisitos" else None
     ref = entrega.iniciar(root, rama, semilla=semilla) if (root / ".git").exists() else None
     ficha = fichero_de(root, arg) if paso in ("task-dev", "bug-fix") else None
     protegidas = (*backlog_dirs(root), root / "docs/review") if paso in perfiles.DESARROLLO else ()
+    criticas_iniciales = None
     if ficha:
         entrega.comprobar_ruta(root, ficha)
+        # Al retomar trabajo, el árbol limpio solo acredita los cambios del último paso.
+        if frontmatter(ficha).get("status") == "planned":
+            criticas_iniciales = contexto_ejecucion.superficies_criticas(root)
     elif paso in ("task-dev", "bug-fix"):
         raise entrega.EntregaError(f"No se encontró la ficha {arg}")
     resumen = (
@@ -1697,6 +1865,7 @@ def _ejecutar_paso(root, rol, paso, arg, rama, prompt, docs, reintentos_arnes=No
     if not ref:
         return codigo, m, salida
     entrega.verificar_referencia(root, ref)
+    exencion = None
     try:
         if paso == "start-version" and codigo == 0 and not m.get("sin_cuota"):
             config_version = root / "task_config.yaml"
@@ -1705,13 +1874,16 @@ def _ejecutar_paso(root, rol, paso, arg, rama, prompt, docs, reintentos_arnes=No
             if vkey(((cfg or {}).get("project") or {}).get("version")) != vkey(arg):
                 raise entrega.EntregaError(f"El manifiesto no coincide con {arg}")
             ref = entrega.abrir_rama(root, ref, arg)
-        if not entrega.cambios(root) and not (ficha and frontmatter(ficha).get("status") == "completed"):
+        cambios = entrega.cambios(root)
+        if not cambios and not (ficha and frontmatter(ficha).get("status") == "completed"):
             return codigo, m, salida
         if codigo and m.get("decision") == "parar":
             if ficha:
                 entrega.comprobar_ruta(root, ficha)
                 if frontmatter(ficha).get("status") == "completed":
-                    intervencion._actualizar_estado_ficha(ficha, "in_progress")
+                    intervencion._actualizar_estado_ficha(
+                        ficha, "in_progress", nota="El agente se detuvo sin completar la entrega."
+                    )
             return codigo, m, salida
         if codigo or m.get("sin_cuota"):
             raise entrega.EntregaError(f"El arnés falló con cambios pendientes (código {codigo}). {salida[-300:]}")
@@ -1723,24 +1895,41 @@ def _ejecutar_paso(root, rol, paso, arg, rama, prompt, docs, reintentos_arnes=No
             fm = frontmatter(ficha)
             if fm.get("id") != arg or fm.get("status") not in ("completed", "blocked"):
                 raise entrega.EntregaError(f"Entrega incompleta de {arg}")
+            try:
+                activa = inventario.comprobar_rama(rama, inventario.configuracion(root))
+                inventario.comprobar_ficha(arg, fm, activa)
+            except ValueError as error:
+                raise entrega.EntregaError(str(error)) from error
             asunto = str(fm.get("title") or paso).splitlines()[0]
         tipo = {"task-dev": "feat", "bug-fix": "fix", "resolver-version": "fix", "start-version": "chore"}.get(
             paso, "docs"
         )
         mensaje = f"{tipo}(orquestar): " + (f"[{arg}] - " if arg else "") + asunto
-        sha = entrega.confirmar(root, ref, mensaje, ficha=ficha, carpetas=protegidas)
+        if ficha:
+            exencion = _exencion_revision(root, ficha, fm, cambios, criticas_iniciales)
+        if exencion:
+            permitidas = {root / ruta for ruta in cambios if not (root / ruta).is_relative_to(root / "docs/review")}
+            sha = entrega.confirmar(
+                root, ref, mensaje, permitidas={*permitidas, ficha, exencion}, ficha=ficha, carpetas=protegidas[:-1]
+            )
+        else:
+            sha = entrega.confirmar(root, ref, mensaje, ficha=ficha, carpetas=protegidas)
         if sha:
             m["commit"] = sha
             print(f"[orquestar] {paso} {arg or ''}: commit local {sha[:12]}", flush=True)
-    except entrega.EntregaError:
+    except (OSError, ValueError, entrega.EntregaError):
         if (
             ficha
             and git("rev-parse", "HEAD", cwd=root) == ref[1]
             and git("branch", "--show-current", cwd=root) == ref[0]
         ):
             entrega.comprobar_ruta(root, ficha)
+            if exencion:
+                _conservar_pendiente(exencion, None)
             if frontmatter(ficha).get("status") == "completed":
-                intervencion._actualizar_estado_ficha(ficha, "in_progress")
+                intervencion._actualizar_estado_ficha(
+                    ficha, "in_progress", nota="Falló la validación o confirmación de la entrega."
+                )
         raise
     return codigo, m, salida
 
@@ -1803,12 +1992,56 @@ def avisar(root: Path, evento: str, mensaje: str) -> None:
             enviar(tok, uid, firmar(f"[{Path(root).name}] {mensaje}"))
 
 
+def _comunicar(root, evento, mensaje):
+    print(f"[orquestar] {mensaje}", flush=True)
+    try:
+        if os.environ.get("ORQUESTAR_PASO"):
+            # El agente aislado no tiene red. El motor reenvía el aviso al terminar la invocación.
+            registrar(root, {"tipo": "aviso", "fecha": ahora(), "evento": evento, "mensaje": mensaje})
+        else:
+            avisar(root, evento, mensaje)
+    except (OSError, ValueError) as error:
+        print(f"[orquestar] Aviso disponible solo en la salida local. {error}", flush=True)
+
+
+def _comunicar_avisos(root, inicio):
+    try:
+        with (root / METRICAS).open("rb") as archivo:
+            archivo.seek(inicio)
+            for _, fila, _ in registro_metricas.analizar(archivo.read()):
+                if (
+                    fila
+                    and fila.get("tipo") == "aviso"
+                    and fila.get("evento") in ("aviso", "bloqueo")
+                    and isinstance(fila.get("mensaje"), str)
+                ):
+                    _comunicar(root, fila["evento"], fila["mensaje"])
+    except FileNotFoundError:
+        pass
+    except OSError as error:
+        print(f"[orquestar] No se pudieron comunicar los avisos. {error}", flush=True)
+
+
+def pedir_aprobacion(root, iid, accion, decision=None, *, renovar=False):
+    fila, nueva = intervencion.aprobacion(root, iid, accion, decision, renovar=renovar)
+    mensaje = intervencion.resultado(fila)
+    if nueva:
+        _comunicar(root, "bloqueo", mensaje)
+    else:
+        print(f"[orquestar] {mensaje}", flush=True)
+    return fila.get("respuesta") == "sí"
+
+
 def _candado_buzon(root):
     return registro_metricas.bloqueo_archivo(altas_backlog.git_comun(root) / "adevv-buzon.lock")
 
 
 def apuntar(root: Path, tipo: str, titulo: str, usuario: str, perfil: dict | None = None) -> str:
     root = Path(root)
+    try:
+        inventario.comprobar_principal(root)
+    except ValueError as error:
+        raise altas_backlog.AltaError(str(error)) from error
     excluir(root)
     rama = git("branch", "--show-current", cwd=root)
     if not rama:
@@ -1898,20 +2131,22 @@ def _proxy_motor():
 
 def responder_pregunta(root: Path, usuario: str, argumento: str, autorizados=None) -> str:
     qid, _, texto = (argumento or "").strip().partition(" ")
-    ok, msg = intervencion.responder(Path(root), _proxy_motor(), qid, texto, usuario=str(usuario))
-    if ok and (Path(root) / ".git").exists():
-        ficha = fichero_de(Path(root), qid)
-        if not ficha:
-            for it in backlog(Path(root)):
-                if it["id"] in msg:
-                    ficha = it["path"]
-                    break
-        if ficha:
-            subprocess.run(["git", "add", str(ficha.relative_to(root))], cwd=root, env=_git_env(), check=False)
-            subprocess.run(
-                ["git", "commit", "-qm", f"docs(plan): responder {qid}"], cwd=root, env=_git_env(), check=False
-            )
-    return msg
+    _, mensaje = _responder(root, usuario, qid, texto)
+    return mensaje
+
+
+def _responder(root: Path, usuario: str, qid: str, texto: str) -> tuple[bool, str]:
+    def confirmar(ficha):
+        ruta = str(ficha.relative_to(root))
+        subprocess.run(["git", "add", "--", ruta], cwd=root, env=_git_env(), check=False)
+        subprocess.run(
+            ["git", "commit", "--only", "-qm", f"docs(plan): responder {qid}", "--", ruta],
+            cwd=root,
+            env=_git_env(),
+            check=False,
+        )
+
+    return intervencion.responder(Path(root), _proxy_motor(), qid, texto, usuario=str(usuario), al_reactivar=confirmar)
 
 
 def cargar_cierre_version():
@@ -1933,6 +2168,15 @@ def leer_espera(root: Path) -> tuple[datetime | None, str]:
         return None, ""
 
 
+def _estado_visible(root, docs):
+    paso = estado(root, docs)
+    if paso[:2] == ("PASO", "start-version"):
+        motivo = intervencion.estado_apertura(root, paso[2])
+        if motivo:
+            return ("PARAR", motivo)
+    return paso
+
+
 def parte(root: Path, docs: str = "docs/requirements") -> str:
     """Resumen breve para CLI y Telegram (/estado)."""
     root = Path(root)
@@ -1947,13 +2191,16 @@ def parte(root: Path, docs: str = "docs/requirements") -> str:
         marcha = f"caído (pid {huerfano} terminó inesperadamente)"
     else:
         marcha = "parado"
-    e = estado(root, docs)
+    e = _estado_visible(root, docs)
     lineas = [f"*{root.name}* · bucle {marcha}", f"*Fase:* {e[0]} " + " ".join(str(x) for x in e[1:3] if x)]
     if e[0] == "PASO" and e[1] == "revisar-tarea":
         diag = diagnostico_revision(root, e[2], fichero_de(root, e[2]), backlog_dirs(root))
         if diag:
             lineas.append(diag)
-    items = backlog(root)
+    try:
+        items = backlog(root)
+    except (ValueError, OSError, entrega.EntregaError):
+        return "\n".join(lineas)
     abiertas = sorted({vkey(i["version"]) for i in items if vkey(i["version"]) and i["status"] not in CERRADO})
     for vk in abiertas[:1]:
         suyas = [
@@ -2001,6 +2248,11 @@ def validar_lanzamiento_bucle(root: Path, docs: str = "docs/requirements") -> No
     except OSError:
         pass
 
+    if (root / ".git").exists():
+        try:
+            inventario.comprobar_principal(root)
+        except (ValueError, entrega.EntregaError) as error:
+            sys.exit(str(error))
     if not (root / "task_config.yaml").is_file():
         reqs = root / docs / "requirements.md"
         if not es_carpeta_personal(root) and not es_raiz_de_unidad(root) and reqs.is_file():
@@ -2229,6 +2481,7 @@ def _persistir_fallo_suite(root, altas, version, comando, codigo, huella, salida
         "suite_dificultad": dificultad,
         "suite_intentos": intentos,
         "suite_huella_fallo": huella,
+        "suite_ronda": datetime.now().isoformat(timespec="microseconds"),
     }
     cabecera, separador, cuerpo = texto.partition("\n---\n")
     lineas = [linea for linea in cabecera.splitlines() if linea.partition(":")[0] not in campos]
@@ -2242,7 +2495,8 @@ def _persistir_fallo_suite(root, altas, version, comando, codigo, huella, salida
         f"\n\n{inicio}\n## Último fallo de suite\n\nComando:\n\n{comando_md}\n\n"
         f"Código: {codigo}. Huella del producto: `{huella}`.\n\n{detalle}\n\n{fin}\n"
     )
-    contenido = "\n".join(lineas) + separador + cuerpo.rstrip() + evidencia
+    registro = f"\n\nAdevv · estado `{campos['status']}`, dificultad `{dificultad}` por fallo de la suite de cierre (código {codigo})."
+    contenido = "\n".join(lineas) + separador + cuerpo.rstrip() + registro + evidencia
     if ficha is None:
         alta = altas.nueva("bug", contenido)
     else:
@@ -2338,6 +2592,12 @@ def _replantear_tarea(root, iid, rama, ciclo, reintentos_arnes=None):
     else:
         cabecera = "**Decisión:** BLOQUEAR"
         estado_ficha, pendiente = "blocked", "humano"
+    historico = archivar_informe(root, destino, destino.read_bytes() if destino.is_file() else None)
+    if decision != "APROBAR":
+        cabecera += f"\nProducto revisado: {huella}"
+    cabecera += f"\nFicha: {iid}\nFecha: {ahora()}"
+    if ronda := frontmatter(ficha).get("suite_ronda"):
+        cabecera += f"\nReparación de suite: {ronda}"
     texto = f"{cabecera}\nEvaluador independiente: {m.get('arnes', '?')}/{m.get('modelo', '?')}\n\n{razon.strip()}\n"
     destino.write_text(texto, encoding="utf-8")
     intervencion._actualizar_estado_ficha(
@@ -2348,7 +2608,10 @@ def _replantear_tarea(root, iid, rama, ciclo, reintentos_arnes=None):
     )
     if ref:
         entrega.confirmar(
-            root, ref, f"docs(review): [{iid}] replanteamiento independiente {decision}", permitidas={ficha, destino}
+            root,
+            ref,
+            f"docs(review): [{iid}] replanteamiento independiente {decision}",
+            permitidas={ficha, destino, *historico},
         )
     registrar(
         root,
@@ -2418,7 +2681,8 @@ def bucle(
             for error in errores.values():
                 print(f"[orquestar] Alta pendiente en el buzón: {error}", flush=True)
             est = estado(root, docs)
-            if (root / ".git").exists() and (est[0] in ("FIN", "PARAR") or est[:2] == ("PASO", "revisar-version")):
+            terminada = est[0] == "PARAR" and est[1].startswith("Versión ") and " terminada." in est[1]
+            if (root / ".git").exists() and (est[0] == "FIN" or est[:2] == ("PASO", "revisar-version") or terminada):
                 if entrega.cambios(root):
                     raise entrega.EntregaError("Hay ediciones sin confirmar antes del cierre")
 
@@ -2426,7 +2690,7 @@ def bucle(
                 version_cierre = None
                 if est[:2] == ("PASO", "revisar-version"):
                     version_cierre = est[2]
-                elif est[0] == "PARAR" and est[1].startswith("Versión "):
+                elif terminada:
                     version_cierre = git("branch", "--show-current", cwd=root).partition("/")[2]
                 if version_cierre:
                     codigo_suite, huella_suite, salida_suite = _verificar(root, suite_cmd, capturar=True)
@@ -2446,8 +2710,8 @@ def bucle(
                 return 0
             if est[0] == "PARAR":
                 print(f"[orquestar] PARAR: {est[1]}", flush=True)
-                avisar(root, "version" if str(est[1]).startswith("Versión ") else "bloqueo", est[1])
-                return 1 if not str(est[1]).startswith("Versión ") else 0
+                avisar(root, "version" if terminada else "bloqueo", est[1])
+                return 0 if terminada else 1
 
             if max_pasos is not None and pasos_hechos >= max_pasos:
                 print(f"[orquestar] PARAR: alcanzado --max-pasos={max_pasos}.", flush=True)
@@ -2455,6 +2719,8 @@ def bucle(
 
             paso = est[1]
             arg = est[2] if len(est) > 2 else None
+            if paso == "start-version" and not pedir_aprobacion(root, arg, "abrir"):
+                return 1
             rama = est[3] if len(est) > 3 else git("branch", "--show-current", cwd=root)
             ciclo = None
             if arg and paso in ("task-dev", "bug-fix", "revisar-tarea"):
@@ -2504,12 +2770,6 @@ def bucle(
                     rev_txt = rev_path.read_text(encoding="utf-8", errors="replace") if rev_path.is_file() else ""
                     motivo_humano = supervision.motivo_humano(0, rev_txt)
                     if motivo_humano:
-                        intervencion._actualizar_estado_ficha(
-                            ficha,
-                            "blocked",
-                            "humano",
-                            f"Hades solicitó intervención humana en {rev_path.relative_to(root).as_posix()}.",
-                        )
                         avisar(root, "bloqueo", f"{arg} bloqueada por Hades. {motivo_humano}")
                     else:
                         ciclo["rechazos"] += 1
@@ -2526,7 +2786,7 @@ def bucle(
                                 return 1
                             contexto_ejecucion.guardar_ciclo(root, ciclo, git("rev-parse", "HEAD", cwd=root))
                             continue
-                        intervencion._actualizar_estado_ficha(ficha, "in_progress")
+                    _reabrir_por_rechazo(root, ficha, rev_path, motivo_humano)
                     if (root / ".git").exists() and ficha:
                         subprocess.run(
                             ["git", "add", str(ficha.relative_to(root))], cwd=root, env=_git_env(), check=False
@@ -2664,7 +2924,11 @@ def bucle(
                 print(f"[orquestar] PARAR: {msg}", flush=True)
                 avisar(root, "error", msg)
                 return 1
-    except entrega.EntregaError as exc:
+    except intervencion.RegistroError as exc:
+        print(f"[orquestar] PARAR: {exc}", flush=True)
+        avisar(root, "bloqueo", str(exc))
+        return 1
+    except (entrega.EntregaError, altas_backlog.AltaError) as exc:
         msg = f"Entrega detenida. {exc}. Revisa git status antes de reanudar."
         print(f"[orquestar] PARAR: {msg}", flush=True)
         avisar(root, "bloqueo", msg)
@@ -2688,6 +2952,14 @@ def bucle(
 
 
 def main(argv: list[str] | None = None) -> int:
+    try:
+        return _main(argv)
+    except intervencion.RegistroError as error:
+        print(f"[orquestar] {error}", file=sys.stderr)
+        return 1
+
+
+def _main(argv):
     ap = argparse.ArgumentParser(description="Orquestador ligero de Adevv.")
     ap.add_argument("--root", type=Path, default=Path.cwd(), help="raíz del proyecto")
     ap.add_argument("--docs", default="docs/requirements", help="directorio de documentos de requisitos")
@@ -2711,6 +2983,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--prompt", help="texto del prompt para --agente")
     ap.add_argument("--prompt-file", type=Path, help="fichero con el prompt para --agente")
     ap.add_argument("--preguntas", action="store_true", help="lista preguntas humanas pendientes")
+    ap.add_argument("--avisar", nargs=3, metavar=("ID", "CAMBIO", "MOTIVO"), help="informa sin bloquear el trabajo")
+    ap.add_argument("--aprobacion", nargs=2, metavar=("ID", "ACCION"), help="solicita o consulta una excepción")
+    ap.add_argument(
+        "--decision", choices=("sí", "si", "no"), help="decisión explícita ya recibida en el chat de origen"
+    )
+    ap.add_argument("--renovar", action="store_true", help="abre una nueva solicitud tras una denegación")
     ap.add_argument("--preguntar", nargs=2, metavar=("ID", "PREGUNTA"), help="registra bloqueo con pregunta humana")
     ap.add_argument("--responder", nargs=2, metavar=("Q_ID", "RESPUESTA"), help="responde una pregunta humana")
     ap.add_argument("--test", help="comando de suite completa al cerrar versión")
@@ -2726,13 +3004,17 @@ def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     root = a.root.resolve()
+    if (a.decision or a.renovar) and not a.aprobacion:
+        ap.error("--decision y --renovar requieren --aprobacion")
 
     if a.estado:
         huerfano = pid_huerfano(root)
         if huerfano:
             print(f"[orquestar] AVISO: bucle caído (pid {huerfano} terminó inesperadamente).")
-        est = estado(root, a.docs)
+        est = _estado_visible(root, a.docs)
         print(f"[orquestar] {est[0]}: " + " ".join(str(x) for x in est[1:] if x))
+        if est[:2] == ("PASO", "revisar-tarea"):
+            print(diagnostico_revision(root, est[2], fichero_de(root, est[2])))
         return 0
     if a.parar:
         if pid_vivo(root):
@@ -2768,25 +3050,45 @@ def main(argv: list[str] | None = None) -> int:
     if a.preguntas:
         print(intervencion.consulta(root))
         return 0
+    if a.avisar:
+        iid, cambio, motivo = (s.strip() for s in a.avisar)
+        if not (iid and cambio and motivo):
+            ap.error("--avisar requiere ID, cambio y motivo")
+        _comunicar(root, "aviso", f"Aviso informativo · {iid} · {cambio}. Motivo: {motivo}")
+        return 0
+    if a.aprobacion:
+        iid, accion = (s.strip() for s in a.aprobacion)
+        if not iid or not accion:
+            ap.error("--aprobacion requiere ID y acción")
+        excluir(root)
+        decision = "sí" if a.decision == "si" else a.decision
+        return 0 if pedir_aprobacion(root, iid, accion, decision, renovar=a.renovar) else 1
     if a.preguntar:
-        qid = intervencion.solicitar(
-            root, _proxy_motor(), a.preguntar[0], a.preguntar[1], git("branch", "--show-current", cwd=root)
-        )
-        ficha = fichero_de(root, a.preguntar[0])
-        if ficha and (root / ".git").exists() and not os.environ.get("ORQUESTAR_PASO"):
-            subprocess.run(["git", "add", str(ficha.relative_to(root))], cwd=root, env=_git_env(), check=False)
-            subprocess.run(
-                ["git", "commit", "-qm", f"docs(plan): bloquear {a.preguntar[0]} por pregunta {qid}"],
-                cwd=root,
-                env=_git_env(),
-                check=False,
+        iid, pregunta = a.preguntar
+
+        def confirmar_bloqueo(ficha, qid):
+            ruta = ficha.relative_to(root).as_posix()
+            entrega._git(root, "add", "--", ruta)
+            entrega._git(root, "commit", "--only", "-qm", f"docs(plan): bloquear {iid} por pregunta {qid}", "--", ruta)
+
+        try:
+            qid = intervencion.solicitar(
+                root,
+                _proxy_motor(),
+                iid,
+                pregunta,
+                git("branch", "--show-current", cwd=root),
+                al_bloquear=None if os.environ.get("ORQUESTAR_PASO") else confirmar_bloqueo,
             )
-        print(f"[orquestar] pregunta registrada ({qid}) para {a.preguntar[0]}.")
+        except (ValueError, OSError, entrega.EntregaError) as error:
+            print(f"[orquestar] PARAR: {error}", file=sys.stderr)
+            return 1
+        print(f"[orquestar] pregunta registrada ({qid}) para {iid}.")
         return 0
     if a.responder:
-        msg = responder_pregunta(root, "cli", f"{a.responder[0]} {a.responder[1]}")
+        ok, msg = _responder(root, "cli", *a.responder)
         print(msg)
-        return 0
+        return 0 if ok else 1
     if a.agente:
         texto = a.prompt or (a.prompt_file.read_text(encoding="utf-8") if a.prompt_file else sys.stdin.read())
         return agente(root, a.agente, texto, a.reintentos_arnes)

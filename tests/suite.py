@@ -44,6 +44,9 @@ def lotes(ids):
 
 
 def preparar():
+    # Los motores de los repositorios temporales no son agentes del paso que ejecuta la suite.
+    os.environ.pop("ORQUESTAR_PASO", None)
+    os.environ.pop("ORQUESTAR_ID", None)
     # Ninguna integración del proyecto necesita salir a un servidor Git.
     # Aislar el Git de pruebas de la configuración en línea del proceso padre.
     # En Windows, al restaurar os.environ se pierden valores vacíos de esas parejas.

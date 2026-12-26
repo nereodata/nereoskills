@@ -26,7 +26,7 @@ Genera un plan de desarrollo basado EXCLUSIVAMENTE en la arquitectura de platafo
 
 ## Fase 2: Backlog
 
-1. **Versiones**: El reparto lo propone el plan; no se pregunta una versión única. Cada tarea se registra con la `vX.Y.0` de su bloque. La revisión humana se hace al cerrar cada versión, no antes.
+1. **Versiones**. El plan asigna a cada tarea nueva la `vX.Y.0` de su bloque. La apertura de una versión o la reasignación de una ficha existente requieren la aprobación explícita descrita en /orquestar.
 2. **Registro** con `/task-add`, por bloque:
    - **Maestra**: título, objetivo de negocio y criterios `CA-M-n` (si hay `CA-Fxx-nn` de origen, cítalo en el criterio).
    - **Hijas**, solo si hay descomposición: objetivo técnico y criterios `CA-n` en forma de escenario.

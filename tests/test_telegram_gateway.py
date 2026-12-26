@@ -30,7 +30,7 @@ class GatewayTests(unittest.TestCase):
         cls._tpl_dir = tempfile.TemporaryDirectory()
         cls._tpl_root = Path(cls._tpl_dir.name) / "tpl"
         cls._tpl_root.mkdir()
-        for args in (("init", "-q"), ("config", "user.email", "t@t"), ("config", "user.name", "t")):
+        for args in (("init", "-qb", "main"), ("config", "user.email", "t@t"), ("config", "user.name", "t")):
             subprocess.run(["git", *args], cwd=cls._tpl_root, check=True, capture_output=True, text=True)
         (cls._tpl_root / "task_config.yaml").write_text("prefix: ADV\n", encoding="utf-8")
         tarea = cls._tpl_root / "docs/plan/tasks/T-ADV-0002-vista.md"
@@ -75,6 +75,112 @@ class GatewayTests(unittest.TestCase):
                 self.assertIsNone(self.responder(texto, usuario="99999"))
         self.assertEqual(self.backlog(), antes)
         self.assertFalse((self.root / motor.BUZON).exists())
+
+    def test_decision_compartida_por_chat_y_telegram_solo_para_la_excepcion_solicitada(self):
+        iid = "T-ADV-0002"
+        args = ["--root", str(self.root), "--aprobacion", iid, "reasignar de v0.1 a v0.2"]
+        ficha = motor.fichero_de(self.root, iid)
+        anterior = ficha.read_bytes()
+        with patch.dict(os.environ, ORQUESTAR_PASO=""), patch.object(motor, "avisar") as aviso:
+            self.assertEqual(motor.main(args), 1)
+            self.assertEqual(motor.main(args), 1)
+            aviso.assert_called_once()
+            self.assertIn("Q-0001", aviso.call_args.args[2])
+            self.assertIsNone(self.responder("/responder Q-0001 sí", "99999"))
+            self.assertIn("reasignar", self.responder("/preguntas"))
+            self.assertIn("aprobada", self.responder("/responder Q-0001 Sí"))
+            self.assertEqual(motor.main(args), 0)
+            self.assertIn("aprobada", motor.responder_pregunta(self.root, "cli", "Q-0001 no"))
+            self.assertEqual(motor.main([*args[:-1], "reasignar de v0.1 a v0.3"]), 1)
+        self.assertIn("Q-0002", self.responder("/preguntas"))
+        self.assertIsNone(motor.intervencion.pendiente_para(self.root, iid))
+        self.assertEqual(ficha.read_bytes(), anterior)
+
+    def test_reasignar_otra_vez_tras_la_vuelta_requiere_otra_decision(self):
+        args = ["--root", str(self.root), "--aprobacion", "T-ADV-0002"]
+        ida = [*args, "reasignar de v1.4 a v1.5"]
+        vuelta = [*args, "reasignar de v1.5 a v1.4"]
+        with patch.dict(os.environ, ORQUESTAR_PASO=""), patch.object(motor, "avisar"):
+            self.assertEqual(motor.main([*ida, "--decision", "sí"]), 0)
+            self.assertEqual(motor.main(ida), 0)
+            self.assertEqual(motor.main(vuelta), 1)
+            self.assertIn("aprobada", self.responder("/responder Q-0002 sí"))
+            self.assertEqual(motor.main(vuelta), 0)
+            self.assertEqual(motor.main(ida), 1)
+            self.assertIn("Q-0003", self.responder("/preguntas"))
+            self.responder("/responder Q-0001 sí")
+            self.assertEqual(motor.main([*ida, "--decision", "no"]), 1)
+            self.assertEqual(motor.main(ida), 1)
+            self.assertNotIn("Q-0003", self.responder("/preguntas"))
+            self.assertEqual(motor.main([*vuelta, "--decision", "no"]), 1)
+            self.assertEqual(motor.main(vuelta), 1)
+
+    def test_error_de_lectura_conserva_la_pregunta_y_su_destino(self):
+        registro = self.root / motor.intervencion.ARCHIVO
+        args = ["--root", str(self.root), "--aprobacion"]
+        with patch.dict(os.environ, ORQUESTAR_PASO=""), patch.object(motor, "avisar"):
+            self.assertEqual(motor.main([*args, "v1.4", "abrir"]), 1)
+            original = registro.read_bytes()
+            cierre = [*args, "v1.5", "cerrar y publicar"]
+            with (
+                patch.object(Path, "read_text", side_effect=OSError("lectura fallida")),
+                patch("sys.stderr", new_callable=io.StringIO) as error,
+            ):
+                self.assertNotEqual(motor.main(cierre), 0)
+                self.assertIn(registro.name, error.getvalue())
+                self.assertIn(registro.name, self.responder("/responder Q-0001 sí"))
+            self.assertEqual(registro.read_bytes(), original)
+            self.assertEqual(motor.main(cierre), 1)
+            respuesta = self.responder("/responder Q-0001 sí")
+            self.assertIn("abrir", respuesta)
+            self.assertIn("v1.4", respuesta)
+            self.assertEqual(motor.main(cierre), 1)
+            self.assertIn("Q-0002", self.responder("/preguntas"))
+
+    def test_registro_invalido_no_se_sobrescribe_ni_autoriza(self):
+        registro = self.root / motor.intervencion.ARCHIVO
+        for datos in (b"{", b"{}", b"[null]", b"[{}]", b"\xff"):
+            with self.subTest(datos=datos), patch("sys.stderr", new_callable=io.StringIO) as error:
+                registro.write_bytes(datos)
+                self.assertNotEqual(
+                    motor.main(["--root", str(self.root), "--aprobacion", "v1.4", "abrir", "--decision", "sí"]), 0
+                )
+                self.assertIn(registro.name, error.getvalue())
+                self.assertEqual(registro.read_bytes(), datos)
+
+    def test_lanzar_muestra_la_misma_denegacion_que_estado(self):
+        motor.intervencion.aprobacion(self.root, "v1.4", "abrir", "no")
+        with (
+            patch.object(motor, "estado", return_value=("PASO", "start-version", "v1.4")),
+            patch.object(motor, "en_fondo"),
+        ):
+            for comando in ("/estado", "/lanzar"):
+                mensaje = self.responder(comando)
+                self.assertIn("PARAR", mensaje)
+                self.assertIn("Q-0001", mensaje)
+                self.assertIn("denegada", mensaje)
+                self.assertNotIn("PASO start-version", mensaje)
+
+    def test_confirmacion_de_cierre_comparte_la_aprobacion_del_chat(self):
+        cierre = motor.cargar_cierre_version()
+        with (
+            patch.object(motor, "cargar_cierre_version", return_value=cierre),
+            patch.object(cierre, "validar", return_value=("release/v0.1", "v0.1.0", {})),
+            patch.object(cierre, "publicar") as publicar,
+            patch.object(cierre, "_avisos_fichas", return_value=""),
+            patch.object(motor, "backlog", return_value=[]),
+        ):
+            self.assertIn("Q-0001", self.responder("/cerrar v0.1"))
+            self.assertIn("cerrar y publicar", motor.intervencion.consulta(self.root))
+            publicar.assert_not_called()
+            self.assertIn("denegada", motor.responder_pregunta(self.root, "cli", "Q-0001 no"))
+            self.assertIn("denegada", self.responder("/cerrar v0.1 confirmo"))
+            publicar.assert_not_called()
+            motor.intervencion.aprobacion(self.root, "v0.1", "cerrar y publicar", renovar=True)
+            self.assertIn("publicada", self.responder("/cerrar v0.1 confirmo"))
+            publicar.assert_called_once()
+        self.assertNotIn("Q-0002", self.responder("/preguntas"))
+        self.assertIn("aprobada", motor.responder_pregunta(self.root, "cli", "Q-0002 no"))
 
     def test_task_without_loop_is_registered_now_without_version(self):
         respuesta = self.responder("/tarea Exportar informe")

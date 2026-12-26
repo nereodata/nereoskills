@@ -1,17 +1,16 @@
-"""Altas completas en repositorios y worktrees de Git aislados."""
+"""Altas y control de trabajo en repositorios Git aislados."""
 
 import contextlib
-from concurrent.futures import ThreadPoolExecutor
 import io
-import os
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
-from adevv import backlog, cli
+from adevv import backlog, cli, release_tools
+from tests.test_orquestar import motor
 
 
 class AltaTests(unittest.TestCase):
@@ -28,7 +27,7 @@ class AltaTests(unittest.TestCase):
         self.git("config", "user.email", "pruebas@example.invalid")
         self.git("config", "core.autocrlf", "false")
         self.git("config", "core.hooksPath", ".git/hooks")
-        self.escribir(self.root, "task_config.yaml", "project:\n  prefix: DEM\n")
+        self.escribir(self.root, "task_config.yaml", "project:\n  prefix: DEM\n  version: v1.3.0\n")
         self.escribir(self.root, "app.py", "uno\n")
         self.git("add", "--", "task_config.yaml", "app.py")
         self.git("commit", "-qm", "base")
@@ -121,53 +120,137 @@ class AltaTests(unittest.TestCase):
         self.assertEqual((codigo, error), (0, ""))
         self.assertTrue(salida.startswith("T-DEM-0001 · main · "))
 
-    def test_altas_concurrentes_respetan_ids_de_historial_y_worktrees(self):
-        otro = self.base / "otro worktree"
-        self.git("worktree", "add", "-qb", "release/v1.3", str(otro))
-        self.git("branch", "legado")
-        self.git("switch", "-q", "legado", root=otro)
-        anterior = "docs/plan/tasks/T-DEM-0020-borrada.md"
-        self.escribir(otro, anterior, "Ficha que tuvo el ID 0020\n")
-        self.git("add", anterior, root=otro)
-        self.git("commit", "-qm", "ficha histórica", root=otro)
-        self.git("rm", "-q", anterior, root=otro)
-        self.git("commit", "-qm", "retirar ficha antigua", root=otro)
-        self.git("switch", "-q", "release/v1.3", root=otro)
+    def preparar_version(self):
+        self.git("switch", "-qc", "release/v1.3")
+        ficha = self.escribir(
+            self.root, "docs/plan/tasks/T-DEM-0007.md", "---\nid: T-DEM-0007\nversion: v1.3\nstatus: in_progress\n---\n"
+        )
+        self.git("add", ".")
+        self.git("commit", "-qm", "versión activa")
+        return ficha
+
+    def comprobar(self, *args):
+        salida = io.StringIO()
+        with contextlib.chdir(self.root):
+            codigo = cli.main_cli(["comprobar", *args], out=salida, err=salida)
+        return codigo, salida.getvalue()
+
+    def test_solo_la_copia_principal_aporta_fichas_y_recibe_altas(self):
+        self.preparar_version()
+        otro = self.base / "otra copia"
+        self.git("worktree", "add", "-qb", "hotfix/v1.3.0", str(otro))
+        self.escribir(otro, "docs/plan/tasks/T-DEM-0030.md", "---\nid: T-DEM-0030\nversion: v1.3\n---\n")
+        self.assertIn("carpeta principal", motor.estado(otro)[1])
+        with self.assertRaisesRegex(backlog.AltaError, "carpeta principal"), backlog.operacion(otro):
+            self.fail("No debe registrar altas en la copia secundaria")
+        self.assertEqual(motor.estado(self.root)[1:3], ("task-dev", "T-DEM-0007"))
         codigo, salida, error = self.ejecutar_alta("tarea")
         self.assertEqual((codigo, error), (0, ""))
-        self.assertTrue(salida.startswith("T-DEM-0021 · main · "))
-        self.escribir(otro, "docs/plan/tasks/T-DEM-0030-local.md", "---\nid: T-DEM-0030\nversion: v1.4\n---\n")
+        self.assertTrue(salida.startswith("T-DEM-0008 · release/v1.3 · "))
+        self.assertEqual(motor.estado(self.root)[1:3], ("task-dev", "T-DEM-0007"))
+        self.assertEqual(self.comprobar("T-DEM-0007")[0], 0)
+        self.assertIn("no pertenece", self.comprobar("T-DEM-0008")[1])
+        futura = next((self.root / "docs/plan/tasks").glob("T-DEM-0008*.md"))
+        futura.write_text(futura.read_text(encoding="utf-8").replace("planned", "in_progress"), encoding="utf-8")
+        self.assertIn("T-DEM-0008", self.comprobar()[1])
+        self.assertIn("No se encontró", self.comprobar("T-DEM-9999")[1])
+        with (
+            patch.dict(motor.os.environ, ORQUESTAR_ID="", ORQUESTAR_PASO="manual"),
+            patch.object(motor, "get_active_version_dir", return_value=self.root),
+            patch.object(motor, "_invocar_supervisado") as invocar,
+        ):
+            self.assertEqual(motor.agente(self.root, "artemisa", "Retoma T-DEM-0008"), 1)
+            invocar.assert_not_called()
+            invocar.return_value = (0, {}, "")
+            self.assertEqual(motor.agente(self.root, "artemisa", "Retoma T-DEM-0007"), 0)
+            self.assertEqual(invocar.call_args.args[3], "T-DEM-0007")
 
-        repo_adevv = Path(__file__).resolve().parents[1]
-        env = {**os.environ, "PYTHONPATH": str(repo_adevv), "PYTHONIOENCODING": "utf-8"}
-        cmd = [sys.executable, "-B", "-m", "adevv.cli", "alta", "tarea", "--ficha", str(self.borrador)]
-        with ThreadPoolExecutor(max_workers=2) as ejecutor:
-            procesos = [
-                ejecutor.submit(
-                    subprocess.run, cmd, cwd=checkout, env=env, capture_output=True, encoding="utf-8", timeout=45
-                )
-                for checkout in (self.root, otro)
-            ]
-            resultados = [proceso.result() for proceso in procesos]
-        self.assertEqual([r.returncode for r in resultados], [0, 0], [r.stderr for r in resultados])
-        altas = [r.stdout.strip().split(" · ") for r in resultados]
-        self.assertEqual({alta[0] for alta in altas}, {"T-DEM-0031", "T-DEM-0032"})
-        for (iid, rama, commit), checkout in zip(altas, (self.root, otro)):
-            self.assertEqual(
-                (rama, commit),
-                (self.git("branch", "--show-current", root=checkout), self.git("rev-parse", "HEAD", root=checkout)),
-            )
-            self.assertIn(iid, self.git("ls-tree", "-r", "--name-only", "HEAD", root=checkout))
+    def test_rama_y_parche_deben_coincidir_con_el_proyecto(self):
+        ficha = self.preparar_version()
+        self.git("switch", "-qc", "tarea/T-DEM-0007")
+        self.assertIn("tarea/T-DEM-0007", motor.estado(self.root)[1])
+        self.assertIn("tarea/T-DEM-0007", self.ejecutar_alta("bug")[2])
+        with patch.object(release_tools, "validar_publicacion") as publicar:
+            with self.assertRaisesRegex(release_tools.ReleaseValidationError, "tarea/T-DEM-0007"):
+                release_tools.publicar_version(self.root, "v1.3.0")
+            publicar.assert_not_called()
+        self.assertEqual(self.comprobar()[0], 1)
+        self.git("switch", "-q", "release/v1.3")
+        self.escribir(self.root, "task_config.yaml", "project:\n  version: v1.3.1\n")
+        self.assertIn("v1.3.1", motor.estado(self.root)[1])
+        self.assertEqual(self.comprobar("T-DEM-0007")[0], 1)
+        self.assertIn("in_progress", ficha.read_text(encoding="utf-8"))
 
-        avisos = backlog.avisos_version(self.root, "v1.4.0")
-        self.assertEqual(len(avisos), 2)
-        self.assertTrue(any("T-DEM-0030" in a and "sin commit" in a for a in avisos))
-        self.assertTrue(any(altas[1][0] in a and altas[1][2] in a for a in avisos))
-        self.assertEqual(backlog.avisos_version(self.root, "v1.3"), [])
-        self.git("merge", "-q", "--no-ff", "-m", "integrar", "release/v1.3")
-        self.git("switch", "-qc", "release/v1.4")
-        self.assertIn(altas[1][0], self.git("ls-tree", "-r", "--name-only", "HEAD"))
-        self.assertEqual(len(backlog.avisos_version(self.root, "v1.4")), 1)
+    def test_cambiar_la_carpeta_o_ignorar_una_ficha_no_vacia_el_inventario(self):
+        self.preparar_version()
+        cfg = self.root / "task_config.yaml"
+        anterior = cfg.read_text(encoding="utf-8")
+        cfg.write_text(anterior + "levels:\n  master:\n    path: otro/\n", encoding="utf-8")
+        self.assertIn("carpetas del inventario", motor.estado(self.root)[1])
+        self.git("add", "task_config.yaml")
+        self.assertIn("carpetas del inventario", motor.estado(self.root)[1])
+        cfg.write_text(anterior, encoding="utf-8", newline="\n")
+        self.escribir(self.root, ".git/info/exclude", "docs/plan/bugs/\n")
+        self.escribir(self.root, "docs/plan/bugs/B-DEM-0001.md", "---\nid: B-DEM-0001\nversion: v1.3\n---\n")
+        self.assertIn("Ficha oculta", motor.estado(self.root)[1])
+
+    def test_volver_a_rutas_predeterminadas_no_oculta_una_tarea_aunque_queden_bugs(self):
+        cfg = self.root / "task_config.yaml"
+        base = cfg.read_text(encoding="utf-8")
+        self.escribir(self.root, cfg, base + "levels:\n  master:\n    folders:\n      tasks: encargos/\n")
+        self.escribir(
+            self.root, "docs/plan/encargos/T-DEM-0007.md", "---\nid: T-DEM-0007\nversion: v1.3\nstatus: blocked\n---\n"
+        )
+        self.escribir(
+            self.root, "docs/plan/bugs/B-DEM-0001.md", "---\nid: B-DEM-0001\nversion: v1.3\nstatus: cancelled\n---\n"
+        )
+        self.git("add", ".")
+        self.git("commit", "-qm", "inventario personalizado")
+        self.assertIn("T-DEM-0007", backlog.avisos_version(self.root, "v1.3")[0])
+        self.escribir(self.root, cfg, base)
+        self.assertIn("carpetas del inventario", "\n".join(backlog.avisos_version(self.root, "v1.3")))
+        self.git("add", "task_config.yaml")
+        self.assertIn("carpetas del inventario", motor.estado(self.root)[1])
+
+    def test_inventario_parcial_bloquea_seleccion_alta_y_cierre(self):
+        ficha = self.preparar_version()
+        ruta = ficha.relative_to(self.root).as_posix()
+        for marca in ("skip-worktree", "assume-unchanged"):
+            self.git("update-index", "--" + marca, ruta)
+            self.assertIn(ruta, motor.estado(self.root)[1])
+            self.assertIn(ruta, self.comprobar()[1])
+            self.git("update-index", "--no-" + marca, ruta)
+        ficha.unlink()
+        self.assertIn(ruta, motor.estado(self.root)[1])
+        self.git("add", "-u")
+        antes = self.git("write-tree")
+        self.assertIn(ruta, motor.estado(self.root)[1])
+        self.assertIn(ruta, backlog.avisos_version(self.root, "v1.3")[0])
+        self.assertIn(ruta, self.ejecutar_alta("tarea")[2])
+        self.assertEqual(self.git("write-tree"), antes)
+        self.assertFalse(ficha.exists())
+
+    def test_apertura_y_cierre_respetan_anteriores_y_futuras(self):
+        ficha = self.preparar_version()
+        anterior = self.escribir(
+            self.root, "docs/plan/bugs/B-DEM-0001.md", "---\nid: B-DEM-0001\nversion: v1.2.9\nstatus: blocked\n---\n"
+        )
+        self.escribir(
+            self.root, "docs/plan/tasks/T-DEM-0008.md", "---\nid: T-DEM-0008\nversion: v1.5\nstatus: planned\n---\n"
+        )
+        pendientes = "\n".join(backlog.avisos_version(self.root, "v1.3"))
+        self.assertIn("B-DEM-0001", pendientes)
+        self.assertIn("T-DEM-0007", pendientes)
+        self.assertNotIn("T-DEM-0008", pendientes)
+        self.assertIn("B-DEM-0001", motor.estado(self.root)[1])
+        self.git("branch", "-M", "main")
+        self.assertIn("B-DEM-0001", self.comprobar("--abrir", "v1.4")[1])
+        for path, estado in ((anterior, "blocked"), (ficha, "in_progress")):
+            path.write_text(path.read_text(encoding="utf-8").replace(estado, "cancelled"), encoding="utf-8")
+        self.assertFalse(backlog.avisos_version(self.root, "v1.3"))
+        self.assertIn("Cierra y etiqueta", release_tools.motivo_apertura(self.root, "main", "v1.4"))
+        self.git("tag", "-a", "v1.3.0", "-m", "cerrada")
+        self.assertEqual(self.comprobar("--abrir", "v1.4")[0], 0)
 
 
 if __name__ == "__main__":

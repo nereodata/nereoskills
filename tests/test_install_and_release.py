@@ -86,6 +86,12 @@ class TestInstallAndRelease(unittest.TestCase):
         shutil.copytree(self._tpl_origin, self.origin_dir)
         shutil.copytree(self._tpl_work, self.repo_dir)
 
+    def aprobar_arquitectura(self):
+        informe = self.repo_dir / "docs/review/versions/v0.1-arquitectura.md"
+        informe.parent.mkdir(parents=True)
+        informe.write_text("**Veredicto:** APROBADO\n", encoding="utf-8")
+        return informe
+
     def tearDown(self):
         os.environ.pop("ADEVV_HOME", None)
         os.environ.pop("CLAUDE_HOME", None)
@@ -119,6 +125,7 @@ class TestInstallAndRelease(unittest.TestCase):
     def test_ca_f05_04_already_published_tag_fails_with_exact_message(self):
         """CA-M-4: Falla si la etiqueta ya existe publicada en el origen remoto."""
         self.repo_dir.mkdir()
+        self.aprobar_arquitectura()
         (self.repo_dir / "pyproject.toml").write_text('[project]\nversion = "0.1.0"\n', encoding="utf-8")
         with (
             mock.patch("adevv.release_tools._ejecutar", return_value="abc123\trefs/tags/v0.1.0^{}\n") as ejecutar,
@@ -163,7 +170,10 @@ class TestInstallAndRelease(unittest.TestCase):
         self.assertEqual(res.returncode, 0, f"check_manifests_versions fallo: {res.stderr}\n{res.stdout}")
 
         (self.repo_dir / "CHANGELOG.md").write_text("## [0.1.0]\nCambios\n", encoding="utf-8")
-        subprocess.run(["git", "-C", str(self.repo_dir), "add", "CHANGELOG.md"], check=True, capture_output=True)
+        informe = self.aprobar_arquitectura()
+        subprocess.run(
+            ["git", "-C", str(self.repo_dir), "add", "CHANGELOG.md", str(informe)], check=True, capture_output=True
+        )
         subprocess.run(
             ["git", "-C", str(self.repo_dir), "commit", "-m", "docs: changelog"], check=True, capture_output=True
         )

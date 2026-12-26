@@ -1,5 +1,6 @@
 """Permisos de los lanzadores y entregas sobre repositorios Git locales."""
 
+import io
 import json
 import os
 from pathlib import Path
@@ -10,7 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from adevv import entrega
+from adevv import entrega, revisiones
 from tests.test_orquestar import motor
 
 
@@ -69,6 +70,146 @@ class EntregaTests(unittest.TestCase):
         self.assertEqual(self.git("show", "HEAD:archivo [1].txt"), "listo")
         self.assertEqual(self.git("status", "--porcelain"), "")
         self.assertEqual(motor.leer_metricas(self.root)[-1]["commit"], self.git("rev-parse", "HEAD"))
+        informe = self.root / f"docs/review/code_reviews/{self.iid}-code-review.md"
+        self.assertIn("N/A", informe.read_text(encoding="utf-8"))
+        self.assertEqual(motor.estado(self.root)[1], "revisar-version")
+        self.assertEqual(revisiones.pendientes_cierre(self.root, "v1.3.11"), [])
+
+    def comprobar_revision_pendiente(self):
+        self.assertEqual(motor.estado(self.root)[1:3], ("revisar-tarea", self.iid))
+        (pendiente,) = revisiones.pendientes_cierre(self.root, "v1.3.11")
+        self.assertIn(self.iid, pendiente)
+        self.assertIn("revisar-tarea", pendiente)
+
+    def test_aprobacion_de_avance_se_conserva_sin_aprobar_la_entrega_posterior(self):
+        motor.intervencion._actualizar_estado_ficha(self.ficha, "in_progress")
+        huella_avance = motor.huella_producto(self.root)
+
+        def implementar(*args, **kwargs):
+            (self.root / "orchestration.json").write_text("{}\n", encoding="utf-8")
+            return self.terminar()
+
+        with (
+            patch.dict(os.environ, ORQUESTAR_ID="", ORQUESTAR_PASO="manual"),
+            patch.object(motor, "_invocar_con_reservas", return_value=(0, {}, "**Veredicto:** APROBADO")) as invocar,
+        ):
+            self.assertEqual(motor.agente(self.root, "hades", self.iid), 0)
+            invocar.side_effect = implementar
+            self.assertEqual(motor.agente(self.root, "artemisa", self.iid), 0)
+
+        self.comprobar_revision_pendiente()
+        (avance,) = (self.root / "docs/review/code_reviews/historial").glob("*-avance-*.md")
+        texto = avance.read_text(encoding="utf-8")
+        for dato in ("APROBADO", f"Ficha: {self.iid}", "Fecha:", f"Producto revisado: {huella_avance}"):
+            self.assertIn(dato, texto)
+
+    def test_retomar_con_un_manual_no_exime_el_trabajo_previo(self):
+        motor.intervencion._actualizar_estado_ficha(self.ficha, "in_progress")
+        (self.root / "adevv").mkdir()
+        (self.root / "adevv/revisiones.py").write_text("parcial = True\n", encoding="utf-8")
+        self.git("add", ".")
+        self.git("commit", "-qm", "avance")
+        self.assertEqual(self.ejecutar(self.terminar), 0)
+        self.comprobar_revision_pendiente()
+
+    def test_la_entrega_no_puede_eximirse_cambiando_las_rutas_criticas(self):
+        def editar(root, *args, **kwargs):
+            (root / "adevv").mkdir()
+            (root / "adevv/revisiones.py").write_text("cambio = True\n", encoding="utf-8")
+            (root / "orchestration.json").write_text('{"execution": {"critical_paths": ["src/"]}}', encoding="utf-8")
+            return self.terminar()
+
+        self.assertEqual(self.ejecutar(editar), 0)
+        self.comprobar_revision_pendiente()
+
+    def test_entrega_en_ruta_critica_con_punto_no_se_exime(self):
+        ruta = ".github/workflows/release.yml"
+        (self.root / "orchestration.json").write_text(
+            '{"execution": {"critical_paths": [".github/workflows/"]}}', encoding="utf-8"
+        )
+        self.git("add", ".")
+        self.git("commit", "-qm", "configurar ruta critica")
+
+        def editar(root, *args, **kwargs):
+            motor.intervencion._actualizar_estado_ficha(self.ficha, "completed")
+            flujo = root / ruta
+            flujo.parent.mkdir(parents=True)
+            flujo.write_text("name: Release\n", encoding="utf-8")
+            return 0, {}, "Listo"
+
+        self.assertEqual(self.ejecutar(editar), 0)
+        self.comprobar_revision_pendiente()
+        self.assertFalse((self.root / f"docs/review/code_reviews/{self.iid}-code-review.md").exists())
+        self.assertEqual(motor.contexto_ejecucion.toca_superficie_critica(self.root, ["./" + ruta]), [ruta])
+
+    def test_inventario_es_critico_por_defecto_y_respeta_la_configuracion(self):
+        rutas = ["adevv/inventario.py", "adevv/revisiones.py", "src/app.py"]
+        self.assertEqual(motor.contexto_ejecucion.toca_superficie_critica(self.root, rutas), rutas[:2])
+        (self.root / "orchestration.json").write_text('{"execution": {"critical_paths": ["src/"]}}', encoding="utf-8")
+        self.assertEqual(motor.contexto_ejecucion.toca_superficie_critica(self.root, rutas), ["src/app.py"])
+
+    def test_entrega_individual_separa_implementacion_y_dictamen_sin_rastrear_historial(self):
+        informe = self.root / f"docs/review/code_reviews/{self.iid}-code-review.md"
+        salida = io.StringIO()
+
+        def implementar(*args, **kwargs):
+            motor.intervencion._actualizar_estado_ficha(self.ficha, "completed")
+            (self.root / "orchestration.json").write_text("{}\n", encoding="utf-8")
+            return 0, {}, "**Veredicto:** APROBADO"
+
+        with (
+            patch.dict(os.environ, ORQUESTAR_ID="", ORQUESTAR_PASO="manual"),
+            patch.object(motor, "_invocar_con_reservas", side_effect=implementar) as invocar,
+            patch("sys.stdout", salida),
+        ):
+            self.assertEqual(motor.agente(self.root, "artemisa", f"Resuelve {self.iid}"), 0)
+            self.assertIn("revisión pendiente", salida.getvalue())
+            self.assertNotIn("veredicto", motor.leer_metricas(self.root)[-1])
+            self.assertFalse(informe.exists())
+            self.assertEqual(motor.estado(self.root)[1:3], ("revisar-tarea", self.iid))
+            self.assertIn("informe ausente", motor.altas_backlog.avisos_version(self.root, "v1.3.11")[0])
+
+            def autoaprobar(*args, **kwargs):
+                informe.parent.mkdir(parents=True, exist_ok=True)
+                informe.write_text("**Veredicto:** APROBADO\n", encoding="utf-8")
+                return 0, {}, "Listo"
+
+            invocar.side_effect = autoaprobar
+            self.assertEqual(motor.agente(self.root, "artemisa", self.iid), 1)
+            self.assertFalse(informe.exists())
+            (pendiente,) = informe.parent.glob("*.pendiente")
+            self.assertIn(b"APROBADO", pendiente.read_bytes())
+            self.assertEqual(motor.estado(self.root)[1], "revisar-tarea")
+            invocar.side_effect = None
+            invocar.return_value = (0, {}, "**Veredicto:** RECHAZADO\nFalta una prueba.")
+            self.assertEqual(motor.agente(self.root, "hades", self.iid), 0)
+            self.assertEqual(motor.estado(self.root)[1:3], ("task-dev", self.iid))
+            rechazo = informe.read_bytes()
+            invocar.side_effect = implementar
+            self.assertEqual(motor.agente(self.root, "artemisa", self.iid), 0)
+            self.assertEqual(motor.estado(self.root)[1], "revisar-tarea")
+            invocar.side_effect = None
+            invocar.return_value = (0, {}, "**Veredicto:** APROBADO\nPruebas verificadas.")
+            self.assertEqual(motor.agente(self.root, "hades", f"Revisa {self.iid}"), 0)
+        (historico,) = (informe.parent / "historial").glob("*.md")
+        self.assertEqual(historico.read_bytes(), rechazo)
+        aprobado = informe.read_bytes()
+        self.assertIn(f"Ficha: {self.iid}".encode(), aprobado)
+        with (
+            patch.dict(os.environ, ORQUESTAR_ID="", ORQUESTAR_PASO="manual"),
+            patch.object(motor, "_invocar_con_reservas", side_effect=implementar) as segunda,
+            patch("sys.stderr", new_callable=io.StringIO) as error,
+        ):
+            self.assertEqual(motor.agente(self.root, "artemisa", self.iid), 1)
+            segunda.assert_not_called()
+            self.assertIn(self.iid, error.getvalue())
+            self.assertIn("nueva ficha", error.getvalue())
+        motor.intervencion._actualizar_estado_ficha(self.ficha, "completed", nota="Ajuste administrativo")
+        (self.root / "otro.txt").write_text("otra entrega\n", encoding="utf-8")
+        self.assertEqual(motor.estado(self.root)[1], "revisar-version")
+        self.assertEqual(informe.read_bytes(), aprobado)
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.inicial)
+        self.assertEqual(self.git("diff", "--cached", "--name-only"), "")
 
     def test_cambios_previos_no_se_incluyen_ni_se_lanza_el_agente(self):
         (self.root / "mio").write_text("usuario", encoding="utf-8")
@@ -121,6 +262,108 @@ class EntregaTests(unittest.TestCase):
         motor.responder_pregunta(self.root, "123", "Q-0001 Sí")
         self.assertEqual(self.ejecutar(self.terminar), 0)
 
+    def preguntar(self, objetivo):
+        with patch.dict(os.environ, ORQUESTAR_PASO=""):
+            return motor.main(["--root", str(self.root), "--preguntar", objetivo, "¿Continuar?"])
+
+    def test_preguntar_por_ficha_ajena_no_cambia_registro_ficha_ni_git(self):
+        self.ficha.write_text(self.ficha.read_text(encoding="utf-8").replace("v1.3.11", "v1.4"), encoding="utf-8")
+        anterior = self.ficha.read_bytes()
+        with patch("sys.stderr", new_callable=io.StringIO) as error:
+            self.assertNotEqual(self.preguntar(self.iid), 0)
+        self.assertIn("no pertenece", error.getvalue())
+        self.assertFalse((self.root / motor.intervencion.ARCHIVO).exists())
+        self.assertEqual(self.ficha.read_bytes(), anterior)
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.inicial)
+        self.assertEqual(self.git("diff", "--cached", "--name-only"), "")
+
+    def test_pregunta_no_reabre_una_entrega_aprobada(self):
+        motor.intervencion._actualizar_estado_ficha(self.ficha, "completed")
+        informe = self.root / f"docs/review/code_reviews/{self.iid}-code-review.md"
+        informe.parent.mkdir(parents=True)
+        informe.write_text(f"**Veredicto:** APROBADO\nFicha: {self.iid}\n", encoding="utf-8")
+        motor.intervencion._actualizar_estado_ficha(self.ficha, "completed", nota="Anotación administrativa")
+        antes = self.ficha.read_bytes(), informe.read_bytes()
+        with patch("sys.stderr", new_callable=io.StringIO) as error:
+            self.assertNotEqual(self.preguntar(self.iid), 0)
+        self.assertIn("cerrada", error.getvalue())
+        self.assertFalse((self.root / motor.intervencion.ARCHIVO).exists())
+        self.assertEqual((self.ficha.read_bytes(), informe.read_bytes()), antes)
+        self.assertEqual(motor.estado(self.root)[1], "revisar-version")
+        self.assertEqual(revisiones.pendientes_cierre(self.root, "v1.3.11"), [])
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.inicial)
+
+    def test_respuesta_pendiente_no_reabre_una_ficha_cerrada_despues(self):
+        qid = motor.intervencion.solicitar(self.root, motor, self.iid, "¿Continuar?")
+        motor.intervencion._actualizar_estado_ficha(self.ficha, "completed")
+        antes = self.ficha.read_bytes()
+        with patch("sys.stdout", new_callable=io.StringIO) as salida:
+            self.assertNotEqual(motor.main(["--root", str(self.root), "--responder", qid, "Sí"]), 0)
+        self.assertIn("cerrada", salida.getvalue())
+        self.assertEqual(self.ficha.read_bytes(), antes)
+        self.assertEqual(motor.intervencion.pendiente_para(self.root, self.iid)["id"], qid)
+
+    def test_respuesta_con_bom_reactiva_la_ficha_en_el_selector(self):
+        qid = motor.intervencion.solicitar(self.root, motor, self.iid, "¿Continuar?")
+        self.ficha.write_bytes(b"\xef\xbb\xbf" + self.ficha.read_bytes())
+        self.assertEqual(motor.estado(self.root)[0], "PARAR")
+        ok, mensaje = motor.intervencion.responder(self.root, motor, qid, "Sí")
+        self.assertTrue(ok, mensaje)
+        self.assertEqual(motor.estado(self.root)[1:3], ("task-dev", self.iid))
+        self.assertNotIn("pendiente_de", motor.frontmatter(self.ficha))
+        self.assertTrue(self.ficha.read_bytes().startswith(b"\xef\xbb\xbf"))
+        self.assertIsNone(motor.intervencion.pendiente_para(self.root, self.iid))
+        motor.intervencion.solicitar(self.root, motor, self.iid, "¿Algo más?")
+        self.assertEqual(motor.estado(self.root)[0], "PARAR")
+
+    def test_respuesta_se_puede_reintentar_si_falla_la_actualizacion(self):
+        qid = motor.intervencion.solicitar(self.root, motor, self.iid, "¿Continuar?")
+        preguntas = self.root / motor.intervencion.ARCHIVO
+        antes = preguntas.read_bytes(), self.ficha.read_bytes()
+        for operacion, fallo in (
+            ("_actualizar_estado_ficha", OSError("sin espacio")),
+            ("_actualizar_estado_ficha", None),
+            ("_guardar", OSError("registro no disponible")),
+        ):
+            with (
+                self.subTest(operacion=operacion, fallo=fallo),
+                patch.object(motor.intervencion, operacion, side_effect=fallo, return_value=None),
+            ):
+                ok, mensaje = motor.intervencion.responder(self.root, motor, qid, "Sí")
+                self.assertFalse(ok, mensaje)
+                self.assertIn("sigue pendiente", mensaje)
+                self.assertEqual((preguntas.read_bytes(), self.ficha.read_bytes()), antes)
+                self.assertEqual(motor.estado(self.root)[0], "PARAR")
+        ok, mensaje = motor.intervencion.responder(self.root, motor, qid, "Sí")
+        self.assertTrue(ok, mensaje)
+        self.assertEqual(motor.estado(self.root)[1:3], ("task-dev", self.iid))
+        self.assertEqual(self.ficha.read_text(encoding="utf-8").count("Respuesta humana"), 1)
+
+    def test_preguntar_solo_confirma_la_ficha_y_admite_versiones(self):
+        (self.root / "ajeno.txt").write_text("preparado", encoding="utf-8")
+        self.git("add", "ajeno.txt")
+        self.assertEqual(self.preguntar("v1.3.11"), 0)
+        self.assertIsNotNone(motor.intervencion.pendiente_para(self.root, "v1.3.11"))
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.inicial)
+        self.assertEqual(self.preguntar(self.iid), 0)
+        self.assertEqual(motor.frontmatter(self.ficha)["status"], "blocked")
+        self.assertEqual(self.git("diff", "--name-only", "HEAD^", "HEAD"), self.ficha.relative_to(self.root).as_posix())
+        self.assertEqual(self.git("diff", "--cached", "--name-only"), "ajeno.txt")
+        self.assertEqual(self.git("show", ":ajeno.txt"), "preparado")
+
+    def test_respuesta_por_pregunta_o_ficha_ajena_conserva_el_bloqueo(self):
+        qid = motor.intervencion.solicitar(self.root, motor, self.iid, "¿Continuar?", self.rama)
+        self.ficha.write_text(self.ficha.read_text(encoding="utf-8").replace("v1.3.11", "v1.4"), encoding="utf-8")
+        preguntas = self.root / motor.intervencion.ARCHIVO
+        antes = preguntas.read_bytes(), self.ficha.read_bytes()
+        for referencia in (qid, self.iid):
+            with self.subTest(referencia=referencia):
+                mensaje = motor.responder_pregunta(self.root, "cli", f"{referencia} Sí")
+                self.assertIn("no pertenece", mensaje)
+                self.assertEqual((preguntas.read_bytes(), self.ficha.read_bytes()), antes)
+                self.assertEqual(self.git("rev-parse", "HEAD"), self.inicial)
+                self.assertEqual(self.git("diff", "--cached", "--name-only"), "")
+
     def test_recupera_dentro_de_la_entrega_con_sesion_perfil_y_ediciones(self):
         perfil = {
             "harness": "codex",
@@ -161,6 +404,39 @@ class EntregaTests(unittest.TestCase):
         self.assertEqual(self.git("show", "HEAD:avance.py"), "x = 1")
         self.assertEqual(self.git("status", "--porcelain"), "")
         self.assertIn("reintentar", [r.get("decision") for r in motor.leer_metricas(self.root)])
+
+    def test_no_reanuda_si_la_ficha_ya_no_pertenece_a_la_version(self):
+        def cambiar_version(*args, **kwargs):
+            texto = self.ficha.read_text(encoding="utf-8")
+            self.ficha.write_text(texto.replace("v1.3.11", "v1.4"), encoding="utf-8")
+            return 124, {"sesion": "hilo-1"}, "timeout"
+
+        with (
+            patch.object(motor, "_invocar_con_reservas", side_effect=cambiar_version) as invocar,
+            patch.object(motor, "avisar"),
+        ):
+            self.assertEqual(motor.bucle(self.root, max_pasos=1, reintentos_arnes=1), 1)
+        invocar.assert_called_once()
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.inicial)
+        self.assertEqual(motor.frontmatter(self.ficha)["version"], "v1.4")
+
+    def test_no_reintenta_resolver_version_si_cambia_el_manifiesto(self):
+        cfg = self.root / "task_config.yaml"
+        ref = entrega.iniciar(self.root, self.rama)
+
+        def cambiar_version(*args, **kwargs):
+            cfg.write_text("project:\n  version: v1.4.0\n", encoding="utf-8")
+            return 124, {"sesion": "hilo-1"}, "timeout"
+
+        with (
+            patch.object(motor, "_invocar_con_reservas", side_effect=cambiar_version) as invocar,
+            patch.object(motor, "avisar"),
+            self.assertRaisesRegex(entrega.EntregaError, "versión activa v1.4"),
+        ):
+            motor._invocar_supervisado(self.root, "artemisa", "resolver-version", "v1.3.11", "resuelve", 1, ref=ref)
+        invocar.assert_called_once()
+        self.assertIn("v1.4.0", cfg.read_text(encoding="utf-8"))
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.inicial)
 
     def test_no_confirma_en_otra_rama(self):
         def editar(*args, **kwargs):
@@ -216,9 +492,39 @@ class EntregaTests(unittest.TestCase):
         self.assertEqual(self.git("rev-parse", "HEAD"), referencia)
         self.assertFalse((self.root / "docs/review/versions/v1.3.11-arquitectura.md").exists())
 
+    def test_apertura_espera_decision_explicita_y_respeta_denegacion(self):
+        self.git("branch", "-m", "main")
+        with (
+            patch.dict(os.environ, ORQUESTAR_PASO=""),
+            patch.object(motor, "_invocar_con_reservas") as invocar,
+            patch.object(motor, "avisar") as aviso,
+        ):
+            self.assertEqual(motor.bucle(self.root, espera_max=0), 1)
+            self.assertIn("Q-0001", motor.parte(self.root))
+            self.assertIn("pendiente", motor.responder_pregunta(self.root, "cli", "Q-0001 tal vez"))
+            self.assertEqual(motor.bucle(self.root, espera_max=0), 1)
+            self.assertIn("denegada", motor.responder_pregunta(self.root, "123", "Q-0001 no"))
+            self.assertIn("denegada", motor.responder_pregunta(self.root, "cli", "Q-0001 sí"))
+            self.assertEqual(motor.bucle(self.root, espera_max=0), 1)
+        invocar.assert_not_called()
+        aviso.assert_called_once()
+        self.assertIn("abrir", aviso.call_args.args[2])
+        self.assertEqual(self.git("branch", "--show-current"), "main")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+
     def test_apertura_con_version_alineada_no_necesita_ediciones(self):
         self.git("branch", "-m", "main")
-        self.assertEqual(self.ejecutar(lambda *args: (0, {}, "Manifiestos alineados")), 0)
+        self.assertEqual(
+            motor.main(["--root", str(self.root), "--aprobacion", "v1.3.11", "abrir", "--decision", "sí"]), 0
+        )
+        with (
+            patch.object(
+                motor, "_invocar_con_reservas", side_effect=[(124, {}, "timeout"), (0, {}, "Manifiestos alineados")]
+            ) as invocar,
+            patch.object(motor, "avisar"),
+        ):
+            self.assertEqual(motor.bucle(self.root, max_pasos=1, espera_max=0, reintentos_arnes=1), 0)
+        self.assertEqual(invocar.call_count, 2)
         self.assertEqual(self.git("branch", "--show-current"), self.rama)
         self.assertEqual(self.git("rev-parse", "HEAD"), self.inicial)
 

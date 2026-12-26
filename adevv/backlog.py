@@ -1,4 +1,4 @@
-"""Altas Issue-as-Code y comprobaciones del backlog entre worktrees."""
+"""Altas Issue-as-Code y comprobaciones del inventario local."""
 
 import os
 import re
@@ -10,8 +10,9 @@ from datetime import date
 from pathlib import Path
 from urllib.parse import quote
 
+from adevv import entrega, inventario
 from adevv.registro_metricas import bloqueo_archivo
-from adevv.revisiones import carpetas_maestras, clave_version
+from adevv.revisiones import carpetas_maestras, clave_version, pendientes_cierre
 from adevv.yaml_lite import load_yaml
 
 
@@ -54,29 +55,8 @@ def git_comun(root):
     return Path(_git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").rstrip("\r\n"))
 
 
-def _raiz(path):
-    return Path(_git(path, "rev-parse", "--show-toplevel").rstrip("\r\n")).resolve()
-
-
-def _worktrees(root):
-    datos = _git(root, "worktree", "list", "--porcelain", "-z")
-    for entrada in datos.split("\0\0"):
-        campos = dict(linea.partition(" ")[::2] for linea in entrada.split("\0") if linea)
-        if "worktree" in campos and "bare" not in campos:
-            yield Path(campos["worktree"]), campos.get("branch", "").removeprefix("refs/heads/"), campos.get("HEAD", "")
-
-
 def _rutas(salida):
     return {ruta for ruta in salida.split("\0") if ruta}
-
-
-def _listado(root, *patrones):
-    return _rutas(_git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *patrones))
-
-
-def _cfg(root):
-    path = root / "task_config.yaml"
-    return (load_yaml(path) or {}) if path.is_file() else {}
 
 
 def _head(root):
@@ -113,17 +93,27 @@ def _slug(titulo):
 
 @contextmanager
 def operacion(path):
-    """Serializa la numeración, escritura y commit en todos los worktrees."""
-    root = _raiz(path)
+    """Serializa las altas en la carpeta principal, incluido el buzón local."""
+    root = Path(path).resolve()
+    try:
+        inventario.comprobar_principal(root)
+    except (ValueError, entrega.EntregaError) as error:
+        raise AltaError(str(error)) from error
     with bloqueo_archivo(git_comun(root) / "adevv-altas.lock"):
-        yield _Altas(root, _rama(root))
+        altas = _Altas(root, _rama(root))
+        if altas.rama != "main":
+            try:
+                inventario.comprobar_rama(altas.rama, altas.cfg)
+            except ValueError as error:
+                raise AltaError(str(error)) from error
+        yield altas
 
 
 class _Altas:
     def __init__(self, root, rama):
         self.root = root
         self.rama = rama
-        self.cfg = _cfg(root)
+        self.cfg = inventario.configuracion(root)
 
     def _prefijo(self, tipo, componente):
         master = (self.cfg.get("levels") or {}).get("master") or {}
@@ -134,33 +124,15 @@ class _Altas:
             raise AltaError(f"Prefijo de ficha no válido: {prefijo}")
         return prefijo
 
-    def _siguiente(self, prefijo):
-        patron = f":(glob,icase)**/{prefijo}-*.md"
-        worktrees = list(_worktrees(self.root))
-        desvinculados = [head for _, rama, head in worktrees if not rama and head and head.strip("0")]
-        rutas = _rutas(
-            _git(
-                self.root,
-                "log",
-                "--all",
-                "--reflog",
-                "--full-history",
-                "--diff-merges=first-parent",
-                "--format=",
-                "--name-only",
-                "-z",
-                "--no-renames",
-                "--diff-filter=A",
-                *desvinculados,
-                "--",
-                patron,
-            )
-        )
-        for ruta, _, _ in worktrees:
-            if ruta.is_dir():
-                rutas.update(_listado(ruta, patron))
-        numero = re.compile(rf"^{re.escape(prefijo)}-(\d+)(?:-|\.md$)", re.I)
-        ultimo = max((int(m[1]) for r in rutas if (m := numero.match(r.rsplit("/", 1)[-1]))), default=0)
+    def _siguiente(self, prefijo, destino):
+        try:
+            carpetas = carpetas_maestras(self.root, self.cfg)
+            maestras = inventario.fichas(self.root, carpetas)
+        except (ValueError, entrega.EntregaError) as error:
+            raise AltaError(str(error)) from error
+        nombres = [*maestras, *(p.stem for p in destino.glob("*.md"))]
+        numero = re.compile(rf"^{re.escape(prefijo)}-(\d+)(?:-|$)", re.I)
+        ultimo = max((int(m[1]) for nombre in nombres if (m := numero.match(nombre))), default=0)
         return f"{prefijo}-{ultimo + 1:04d}"
 
     def nueva(
@@ -190,7 +162,7 @@ class _Altas:
             previo = self._alta_previa(solicitud, destino, prefijo)
             if previo:
                 return previo
-        iid = self._siguiente(prefijo)
+        iid = self._siguiente(prefijo, destino)
         ficha = destino / f"{iid}-{_slug(titulo)}.md"
         version_rama = (
             clave_version(self.rama.partition("/")[2]) if self.rama.startswith(("release/", "hotfix/")) else None
@@ -330,54 +302,7 @@ class _Altas:
 
 
 def avisos_version(path, version):
-    """Localiza fichas de la versión cuya alta falta en HEAD."""
-    clave = clave_version(version)
-    if clave is None:
-        raise AltaError(f"Versión no válida: {version}")
-    root = _raiz(path)
-    head = _head(root)
-    patrones = (":(glob,icase)**/T-*.md", ":(glob,icase)**/B-*.md")
-    integradas = _rutas(_git(root, "ls-tree", "-r", "-z", "--name-only", head)) if head else set()
-    avisos = []
-    for worktree, rama, ref in _worktrees(root):
-        if worktree.resolve() == root or not worktree.is_dir():
-            continue
-        try:
-            pendientes = _listado(worktree, *patrones) - integradas
-        except AltaError as error:
-            avisos.append(f"No se pudo inspeccionar {worktree}: {error}")
-            continue
-        for ruta in sorted(pendientes):
-            ficha = worktree / ruta
-            if not ficha.is_file() or ficha.is_symlink():
-                continue
-            try:
-                datos = _frontmatter(_cabecera(ficha.read_text(encoding="utf-8-sig"))[0])
-            except (ValueError, AltaError):
-                continue
-            if not datos.get("id") or clave_version(datos.get("version")) != clave:
-                continue
-            alta = (
-                _git(
-                    worktree,
-                    "--literal-pathspecs",
-                    "log",
-                    "-1",
-                    "--diff-filter=A",
-                    "--format=%H",
-                    ref,
-                    "--",
-                    ruta,
-                ).strip()
-                if ref and ref.strip("0")
-                else ""
-            )
-            if alta and head:
-                ancestros = _git(root, "merge-base", "--all", alta, head, ausente=(1,)).splitlines()
-                if alta in ancestros:
-                    continue
-            estado = f"commit {alta}" if alta else "sin commit"
-            avisos.append(
-                f"Ficha pendiente de integrar: {datos['id']} · {rama or 'HEAD desacoplado'} · {estado} · {ficha}"
-            )
-    return avisos
+    """Diagnóstico local reutilizado por la CLI y Telegram."""
+    root = Path(path).resolve()
+    inventario.comprobar_principal(root)
+    return pendientes_cierre(root, version)

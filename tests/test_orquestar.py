@@ -4,6 +4,7 @@ from contextlib import nullcontext
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -73,7 +74,7 @@ class OrquestadorLigeroTests(unittest.TestCase):
         self.tarea("B-DEM-0001", "planned", weight=50)
         self.tarea("T-DEM-0010", "planned", version="v0.2.0", weight=10)
 
-        with patch.object(motor, "git", return_value="main"):
+        with patch.object(motor, "git", return_value="main"), patch.object(motor, "motivo_apertura", return_value=""):
             self.assertEqual(motor.estado(self.root), ("PASO", "start-version", "v0.1"))
 
         with patch.object(motor, "git", return_value="release/v0.1"):
@@ -211,6 +212,7 @@ class OrquestadorLigeroTests(unittest.TestCase):
         self.assertFalse(consulta["hades"]["permite_reservas"])
 
     def test_agente_solo_atribuye_dictamenes_de_la_invocacion_correcta(self):
+        self.enterContext(patch.object(motor.inventario, "comprobar_trabajo", return_value="release/v0.1"))
         iid = "T-DEM-0044"
         self.tarea(
             iid, "completed", extra="perfil: {estricto: true, hades: {harness: agy, model: neon, effort: high}}\n"
@@ -239,6 +241,11 @@ class OrquestadorLigeroTests(unittest.TestCase):
             lanzar.side_effect = revisar
             self.assertEqual(motor.agente(self.root, "hades", "revisa"), 0)
             self.assertEqual(motor.leer_metricas(self.root)[-1]["veredicto"], "RECHAZADO")
+            rechazo = informe.read_text(encoding="utf-8")
+            self.assertIn("**Veredicto:** RECHAZADO", rechazo)
+            self.assertIn(f"Ficha: {iid}", rechazo)
+            self.assertIn("Fecha: ", rechazo)
+            self.assertIn(f"Producto revisado: {motor.huella_producto(self.root)}", rechazo)
 
             def intento_fallido(*args, **kwargs):
                 informe.write_text("**Veredicto:** APROBADO\n", encoding="utf-8")
@@ -246,7 +253,7 @@ class OrquestadorLigeroTests(unittest.TestCase):
 
             lanzar.side_effect = intento_fallido
             self.assertEqual(motor.agente(self.root, "hades", "revisa"), 1)
-            self.assertEqual(informe.read_text(encoding="utf-8"), "**Veredicto:** RECHAZADO\n")
+            self.assertEqual(informe.read_text(encoding="utf-8"), rechazo)
             informe.unlink()
             self.assertEqual(motor.agente(self.root, "hades", "revisa"), 1)
             self.assertFalse(informe.exists())
@@ -270,6 +277,7 @@ class OrquestadorLigeroTests(unittest.TestCase):
                 self.assertEqual(informe.read_text(encoding="utf-8"), anterior)
 
     def test_esfuerzo_no_admitido_y_cuota_previa_no_simulan_una_ejecucion(self):
+        self.enterContext(patch.object(motor.inventario, "comprobar_trabajo", return_value="release/v0.1"))
         iid = "T-DEM-0044"
         with (
             patch.dict(motor.os.environ, ORQUESTAR_ID=iid),
@@ -414,6 +422,7 @@ class OrquestadorLigeroTests(unittest.TestCase):
 
     def test_suite_roja_registra_bug_lo_corrige_y_reanuda_revision(self):
         version = "v0.1.4"
+        self.escribir("task_config.yaml", f"project:\n  prefix: DEM\n  version: {version}\n")
         self.tarea("B-DEM-0007", "completed", version=version)
         self.escribir("docs/review/code_reviews/B-DEM-0007-code-review.md", "**Veredicto:** APROBADO\n")
         self.escribir("orchestration.json", '{"execution": {"critical_paths": ["suite.py"]}}\n')
@@ -460,6 +469,8 @@ class OrquestadorLigeroTests(unittest.TestCase):
             f"Producto revisado: {motor.huella_producto(self.root)}", revision_version.read_text(encoding="utf-8")
         )
         self.assertEqual([llamada.args[1] for llamada in avisar.call_args_list], ["version"])
+        self.escribir("otra-tarea.txt", "Cambio posterior\n")
+        self.assertIn("terminada", motor.estado(self.root)[1])
 
     def test_suite_roja_reabre_mismo_bug_escala_y_limita_intentos_entre_lanzamientos(self):
         self.tarea("T-DEM-0001", "completed")
@@ -698,7 +709,13 @@ class OrquestadorLigeroTests(unittest.TestCase):
             patch.object(motor, "avisar"),
         ):
             self.assertEqual(motor.bucle(self.root, max_pasos=2, espera_max=0), 0)
+            informe = self.root / "docs/review/code_reviews/T-DEM-0001-code-review.md"
+            rechazo = informe.read_bytes()
             self.assertEqual(motor.bucle(self.root, espera_max=0), 0)
+        (archivo,) = (informe.parent / "historial").glob("T-DEM-0001-*.md")
+        self.assertEqual(archivo.read_bytes(), rechazo)
+        self.assertIn(b"RECHAZADO", rechazo)
+        self.assertIn(b"APROBADO", informe.read_bytes())
         self.assertEqual(
             llamadas[:6],
             [
@@ -809,21 +826,66 @@ class OrquestadorLigeroTests(unittest.TestCase):
         self.assertFalse(motor.pide_humano("para: desarrollador|especificador|humano\n"))
         self.assertFalse(motor.pide_humano("```\npara: humano\n```\n"))
 
+    def test_aviso_del_agente_aislado_se_comunica_sin_interrumpir_ni_crear_preguntas(self):
+        iid = "T-DEM-0001"
+        ficha = self.tarea(iid, "in_progress")
+        antes = ficha.read_bytes()
+
+        def simular(cmd, root, harness, **kwargs):
+            with patch.dict(os.environ, kwargs["env"]):
+                self.assertEqual(motor.main(["--root", str(root), "--avisar", iid, "Uso UTC", "Evita ambigüedad"]), 0)
+                enviar.assert_not_called()
+            return 0, {}, "Hecho"
+
+        with (
+            patch.dict(os.environ, ORQUESTAR_PASO=""),
+            patch.object(motor, "buscar_ejecutable", return_value="codex"),
+            patch.object(motor, "lanzar", side_effect=simular),
+            patch.object(motor, "credenciales", return_value=("token-falso", ["123"])),
+            patch.object(motor, "enviar", return_value=False) as enviar,
+        ):
+            codigo, datos, _ = motor._invocar_con_reservas(self.root, "artemisa", "task-dev", iid, "Resuelve")
+        self.assertEqual(codigo, 0)
+        self.assertNotIn("intervencion", datos)
+        enviar.assert_called_once()
+        for fragmento in ("Aviso informativo", iid, "Uso UTC", "Evita ambigüedad"):
+            self.assertIn(fragmento, enviar.call_args.args[2])
+        self.assertEqual(antes, ficha.read_bytes())
+        self.assertFalse((self.root / motor.intervencion.ARCHIVO).exists())
+
+    def test_cambio_ordinario_conserva_el_registro_anterior_y_no_pide_permiso(self):
+        ficha = self.tarea("T-DEM-0001")
+        for estado, motivo in (("in_progress", "Se retoma el trabajo"), ("completed", "Validación en verde")):
+            motor.intervencion._actualizar_estado_ficha(ficha, estado, nota=motivo, responsable="Artemisa")
+        texto = ficha.read_text(encoding="utf-8")
+        for fragmento in ("Artemisa", "in_progress", "Se retoma el trabajo", "completed", "Validación en verde"):
+            self.assertIn(fragmento, texto)
+        self.assertEqual(motor.frontmatter(ficha)["status"], "completed")
+        self.assertFalse((self.root / motor.intervencion.ARCHIVO).exists())
+
     def test_preguntas_y_respuestas_humanas(self):
-        self.tarea("T-DEM-0001", "in_progress")
+        ficha = self.tarea("T-DEM-0001", "in_progress")
+        self.iniciar_git("release/v0.1")
         qid = motor.intervencion.solicitar(self.root, motor, "T-DEM-0001", "¿Usamos SQLite o Postgres?", "release/v0.1")
         self.assertEqual(qid, "Q-0001")
         self.assertEqual(motor.frontmatter(motor.fichero_de(self.root, "T-DEM-0001"))["status"], "blocked")
         self.assertIn("Q-0001", motor.intervencion.consulta(self.root))
 
+        self.escribir("ajeno.txt", "cambio previo")
+        self.git("add", "ajeno.txt")
         msg = motor.responder_pregunta(self.root, "123", "Q-0001 SQLite")
         self.assertIn("vuelve a planned", msg)
         self.assertEqual(motor.frontmatter(motor.fichero_de(self.root, "T-DEM-0001"))["status"], "planned")
+        self.assertEqual(self.git("diff", "--name-only", "HEAD^", "HEAD"), ficha.relative_to(self.root).as_posix())
+        self.assertEqual(self.git("diff", "--cached", "--name-only"), "ajeno.txt")
         # Idempotencia al repetir respuesta
+        anterior = self.git("rev-parse", "HEAD")
         self.assertIn("ya estaba respondida", motor.responder_pregunta(self.root, "123", "Q-0001 SQLite"))
+        self.assertEqual(self.git("rev-parse", "HEAD"), anterior)
 
     def test_preguntas_legacy_con_tarea_id_son_retrocompatibles(self):
         self.tarea("T-AFN-0006", "blocked")
+        self.iniciar_git("release/v0.1")
         (self.root / "orquestar_preguntas.json").write_text(
             json.dumps(
                 [
@@ -849,6 +911,45 @@ class OrquestadorLigeroTests(unittest.TestCase):
         self.assertTrue(ok, msg)
         self.assertIn("T-AFN-0006 vuelve a planned", msg)
         self.assertEqual(motor.frontmatter(motor.fichero_de(self.root, "T-AFN-0006"))["status"], "planned")
+
+    def test_preguntas_incorporadas_legacy_se_conservan_sin_reutilizarlas(self):
+        iid = "T-DEM-0001"
+        legacy = [
+            {
+                "id": "Q-DEM-0001",
+                "tarea_id": iid,
+                "pregunta": "¿Cómo proceder?",
+                "estado": "incorporada",
+                "respuesta": "Resuelto",
+            },
+            {"id": "Q-DEM-0002", "item_id": iid, "pregunta": "¿Continuar?", "estado": "incorporada", "respuesta": "sí"},
+        ]
+        registro = self.root / motor.intervencion.ARCHIVO
+        original = json.dumps(legacy, ensure_ascii=False, indent=2).encode("utf-8")
+        registro.write_bytes(original)
+        self.assertEqual(motor.intervencion._cargar(self.root), legacy)
+        self.assertEqual(motor.intervencion.consulta(self.root), "No hay preguntas humanas pendientes.")
+        self.assertIsNone(motor.intervencion.pendiente_para(self.root, iid))
+        self.assertEqual(motor.intervencion.respuestas_para(self.root, iid), [])
+        self.assertIsNone(motor.intervencion._buscar_aprobacion(legacy, iid, ""))
+        self.assertEqual(registro.read_bytes(), original)
+        nueva, pendiente = motor.intervencion.aprobacion(self.root, iid, "publicar")
+        self.assertTrue(pendiente)
+        self.assertEqual(nueva["id"], "Q-0003")
+        self.assertEqual(motor.intervencion._cargar(self.root)[:2], legacy)
+
+        for invalida in (
+            [*legacy, legacy[0]],
+            [{**legacy[0], "respuesta": "  "}],
+            [{**legacy[0], "respuesta": None}],
+            [{**legacy[0], "accion": "publicar"}],
+        ):
+            with self.subTest(invalida=invalida):
+                datos = json.dumps(invalida).encode("utf-8")
+                registro.write_bytes(datos)
+                with self.assertRaises(motor.intervencion.RegistroError):
+                    motor.intervencion._cargar(self.root)
+                self.assertEqual(registro.read_bytes(), datos)
 
     def test_supervisa_cada_quince_minutos_y_continua_una_hora_con_avances_en_disco(self):
         reloj = Mock()
@@ -916,6 +1017,8 @@ class OrquestadorLigeroTests(unittest.TestCase):
                 self.assertEqual(progreso.evaluar()["progreso"], esperado)
 
     def test_agente_reintenta_solo_mientras_cambia_la_huella_y_avisa_una_vez(self):
+        self.enterContext(patch.object(motor.inventario, "comprobar_trabajo", return_value="release/v0.1"))
+
         def ejecutar(cmd, root, arnes, **kw):
             if lanzar.call_count == 2:
                 self.escribir("avance.py", "x = 2")
@@ -936,6 +1039,7 @@ class OrquestadorLigeroTests(unittest.TestCase):
         self.assertEqual([x["decision"] for x in eventos], ["reintentar", "reintentar", "parar"])
 
     def test_agente_bloqueado_no_prueba_reservas_ni_reintenta(self):
+        self.enterContext(patch.object(motor.inventario, "comprobar_trabajo", return_value="release/v0.1"))
         self.escribir("orchestration.json", '{"artemisa":{"harness":"agy","reserva":[{"harness":"codex"}]}}')
         for codigo, salida in [(1, "401 token caducado"), (0, "pendiente_de: humano. Falta elegir región")]:
             with (
@@ -997,6 +1101,7 @@ class OrquestadorLigeroTests(unittest.TestCase):
         self.assertNotEqual(motor.huella_producto(self.root), h1)
 
     def test_cli_agentes_metricas_version_filtro_y_rol_explicito_hades(self):
+        self.enterContext(patch.object(motor.inventario, "comprobar_trabajo", return_value="release/v0.1"))
         self.escribir(
             "orchestration.json",
             json.dumps(
@@ -1061,6 +1166,8 @@ class OrquestadorLigeroTests(unittest.TestCase):
         self.escribir("docs/review/code_reviews/T-DEM-0001-code-review.md", "**Veredicto:** APROBADO\n")
         self.iniciar_git("release/v0.1")
         pasos = []
+        resumen = self.root / "docs/review/versions/v0.1-revision.md"
+        enlace = "[Revisión transversal](v0.1-arquitectura.md)"
 
         def fake_invocar(root, rol, paso, iid, prompt, cmd_override=None, **kw):
             pasos.append((rol, paso, iid))
@@ -1079,6 +1186,9 @@ class OrquestadorLigeroTests(unittest.TestCase):
                 )
                 return 0, {"modelos": {}, "duracion_s": 1}, "RECHAZADO"
             if paso == "resolver-version":
+                texto = resumen.read_text(encoding="utf-8")
+                self.assertIn(enlace, texto)
+                self.assertNotIn("aprobada", texto)
                 self.escribir("app.py", "V = 2\n")
                 return 0, {"modelos": {}, "duracion_s": 1}, "Resuelto"
             self.escribir("docs/review/versions/v0.1-arquitectura.md", "**Veredicto:** APROBADO\nSin hallazgos.\n")
@@ -1091,6 +1201,7 @@ class OrquestadorLigeroTests(unittest.TestCase):
             rc = motor.bucle(self.root, espera_max=0)
 
         self.assertEqual(rc, 0)
+        self.assertIn(enlace, resumen.read_text(encoding="utf-8"))
         self.assertEqual(
             pasos,
             [
@@ -1106,6 +1217,19 @@ class OrquestadorLigeroTests(unittest.TestCase):
         self.assertEqual(bugs[0]["version"], "")
         self.assertIn("Refactorizar helper secundario", bugs[0]["title"])
         self.assertIn("B-DEM-0001", self.git("ls-tree", "-r", "--name-only", "HEAD"))
+
+    def test_revision_anterior_solo_sustituye_la_linea_generada_y_conserva_notas(self):
+        anterior = "- Revisión transversal aprobada en `docs/review/versions/v0.1-arquitectura.md`.".encode()
+        resumen = self.escribir("docs/review/versions/v0.1-revision.md", "")
+        inicio = "\ufeff# Notas\r\n\r\n## Validación funcional\r\n".encode()
+        notas = "\r\n- Anotación manual sin salto final".encode()
+        resumen.write_bytes(inicio + anterior + notas)
+        for veredicto in ("RECHAZADO", "APROBADO"):
+            with patch.object(motor, "_invocar_supervisado", return_value=(0, {}, f"**Veredicto:** {veredicto}")):
+                motor._ejecutar_revision_directa(self.root, "revisar-version", "v0.1", "release/v0.1")
+            self.assertEqual(
+                resumen.read_bytes(), inicio + "- [Revisión transversal](v0.1-arquitectura.md)".encode() + notas
+            )
 
     def test_revisar_version_escala_con_preguntar_y_reanuda_tras_respuesta(self):
         self.escribir("app.py", "V = 1\n")
@@ -1445,6 +1569,7 @@ class OrquestadorLigeroTests(unittest.TestCase):
         self.assertFalse(d_real["cuota_supuesta"])
 
     def test_fallo_tecnico_prueba_reservas_y_bucle_reintenta_sin_esperar_ni_bloquear_ficha(self):
+        self.enterContext(patch.object(motor.inventario, "comprobar_trabajo", return_value="release/v0.1"))
         # 1. Cualquier fallo técnico (p. ej. 503 red) en _invocar_con_reservas prueba la reserva
         self.escribir(
             "orchestration.json",
