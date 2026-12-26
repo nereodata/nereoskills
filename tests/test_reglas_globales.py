@@ -139,7 +139,7 @@ class ReglasGlobalesTests(unittest.TestCase):
             resultado = sync.sincronizar_destinos()["codex"]
         self.assertIn("AGENTS.md", resultado["conflictos"])
         self.assertEqual(ruta.read_bytes(), b"Otros cambios")
-        self.assertNotIn(ruta.name, store.get_sync_registry("reglas-codex") or {})
+        self.assertFalse(store.get_sync_registry("reglas-codex"))
 
     def test_instalador_anterior_no_descarta_la_huella_al_reescribir_su_registro(self):
         sync.sincronizar_destinos()
@@ -164,7 +164,113 @@ class ReglasGlobalesTests(unittest.TestCase):
             self.assertEqual(cli.main_cli(["--version"], io.StringIO(), io.StringIO()), 0)
         for clave, ruta in self.destinos.items():
             self.assertIn("Regla de prueba", ruta.read_text(encoding="utf-8"))
-            self.assertIn(ruta.name, store.get_sync_registry("reglas-" + clave))
+            self.assertIn(os.path.normcase(ruta), store.get_sync_registry("reglas-" + clave))
+
+    def _preparar_vuelta_a_152(self):
+        anterior = self.origen.with_name("1.5.2")
+        shutil.copytree(self.origen, anterior)
+        (anterior / "adevv/reglas_globales.md").unlink()
+        (anterior / "pyproject.toml").write_text('version = "1.5.2"', encoding="utf-8")
+        (anterior / "skills/commit/SKILL.md").write_text("Pedir aprobación", encoding="utf-8")
+        # El sincronizador entrante de 1.5.2 desconoce las reglas globales.
+        (anterior / "adevv/sync.py").write_text("def sincronizar_destinos(**kwargs): return {}", encoding="utf-8")
+        self.enterContext(patch.object(updater, "limpiar_versiones_antiguas"))
+        self.enterContext(patch.object(updater, "detectar_procesos_adevv", return_value=[]))
+        catalogo = (["1.5.2", "1.5.3"], {}, None)
+        self.enterContext(patch.object(updater, "consultar_versiones_publicadas", return_value=catalogo))
+        store.set_config({"auto_update": False})
+        shutil.copyfile(Path(sync.__file__).with_name("reglas_globales.md"), self.plantilla)
+        self.assertEqual(cli.main_cli(["instalar"], io.StringIO(), io.StringIO()), 0)
+
+    def test_volver_a_152_retira_solo_el_bloque_en_los_tres_destinos(self):
+        for ruta in self.destinos.values():
+            ruta.write_bytes(b"\xef\xbb\xbf# Personal\r\nSin salto")
+        self._preparar_vuelta_a_152()
+        esperado = {}
+        for clave, ruta in self.destinos.items():
+            contenido = ruta.read_bytes() + b"Nota posterior\r\n"
+            ruta.write_bytes(contenido)
+            self.assertIn("commit local sin pedir aprobación", contenido.decode())
+            esperado[clave] = contenido.split(b"<!-- adevv:inicio -->")[0] + contenido.split(b"<!-- adevv:fin -->")[1]
+        self.assertEqual(cli.main_cli(["actualizar", "1.5.2"], io.StringIO(), io.StringIO()), 0)
+        for clave, ruta in self.destinos.items():
+            self.assertEqual(ruta.read_bytes(), esperado[clave])
+            self.assertFalse(store.get_sync_registry("reglas-" + clave))
+            skill = sync.get_target_base(clave) / "skills/commit/SKILL.md"
+            self.assertEqual(skill.read_text(encoding="utf-8"), "Pedir aprobación")
+            self.assertEqual(sync.obtener_estado_destino(clave, "1.5.2")["estado"], sync.EstadoDestino.SINCRONIZADO)
+        salida = io.StringIO()
+        self.assertEqual(cli.main_cli(["instalar"], salida, io.StringIO()), 0)
+        self.assertEqual(salida.getvalue().count("sin cambios"), 3)
+        self.assertEqual(cli.main_cli(["--version"], salida, io.StringIO()), 0)
+        for clave, ruta in self.destinos.items():
+            self.assertIn(f"{sync.DESTINOS[clave]['nombre']} 1.5.2\n", salida.getvalue())
+            self.assertEqual(ruta.read_bytes(), esperado[clave])
+
+    def test_vuelta_aplazada_conserva_bloque_editado_incluso_al_forzar(self):
+        self._preparar_vuelta_a_152()
+        ruta = self.destinos["codex"]
+        editado = ruta.read_bytes().replace(b"commit local", b"commit manual")
+        ruta.write_bytes(editado)
+        self.bucles.return_value = [{"tipo": "bucle", "pid": 42, "cwd": "proyecto"}]
+        self.assertEqual(cli.main_cli(["actualizar", "1.5.2"], io.StringIO(), io.StringIO()), 0)
+        self.assertIn(b"adevv:inicio", self.destinos["agy"].read_bytes())
+        self.bucles.return_value = []
+        salida = io.StringIO()
+        self.assertEqual(cli.main_cli(["instalar", "--forzar"], salida, io.StringIO()), 0)
+        self.assertIn("conflicto: AGENTS.md", salida.getvalue())
+        self.assertEqual(ruta.read_bytes(), editado)
+        self.assertEqual(sync.obtener_estado_destino("codex", "1.5.2")["estado"], sync.EstadoDestino.INCOMPLETO)
+        for clave in ("agy", "claude"):
+            self.assertNotIn(b"adevv:inicio", self.destinos[clave].read_bytes())
+            self.assertEqual(sync.obtener_estado_destino(clave, "1.5.2")["estado"], sync.EstadoDestino.SINCRONIZADO)
+
+    def test_vuelta_avisa_si_falta_la_huella_y_retira_ambas_reglas_de_codex(self):
+        self._preparar_vuelta_a_152()
+        codex = self.destinos["codex"]
+        override = codex.with_name("AGENTS.override.md")
+        override.write_bytes(b"Preferencias")
+        sync.sincronizar_destinos()
+        self.assertIn(b"adevv:inicio", override.read_bytes())
+        claude = self.destinos["claude"]
+        intacto = claude.read_bytes()
+        store.set_sync_registry("reglas-claude", {})
+        avisos = io.StringIO()
+        # Aislar la activación del arranque, que podría readoptar la plantilla 1.5.3 idéntica.
+        self.assertEqual(cli.comando_actualizar("1.5.2", io.StringIO(), avisos), 0)
+        self.assertIn("Claude Code: conflicto en CLAUDE.md", avisos.getvalue())
+        self.assertEqual(claude.read_bytes(), intacto)
+        self.assertNotIn(b"adevv:inicio", codex.read_bytes())
+        self.assertEqual(override.read_bytes().strip(), b"Preferencias")
+        self.assertFalse(store.get_sync_registry("reglas-codex"))
+
+    def test_migra_huella_por_nombre_al_actualizar_y_retirar(self):
+        sync.sincronizar_destinos()
+        for clave, ruta in self.destinos.items():
+            registro = store.get_sync_registry("reglas-" + clave)
+            store.set_sync_registry("reglas-" + clave, {ruta.name: registro[os.path.normcase(ruta)]})
+        self.plantilla.write_text("Regla nueva", encoding="utf-8")
+        store.set_config({"disabled_targets": ["claude"]})
+        sync.sincronizar_destinos()
+        self.assertIn(b"Regla nueva", self.destinos["codex"].read_bytes())
+        self.assertNotIn("AGENTS.md", store.get_sync_registry("reglas-codex"))
+        store.set_config({"disabled_targets": []})
+        self.plantilla.unlink()
+        for clave, resultado in sync.sincronizar_destinos().items():
+            self.assertEqual(resultado["conflictos"], [])
+            self.assertFalse(store.get_sync_registry("reglas-" + clave))
+            self.assertNotIn(b"adevv:inicio", self.destinos[clave].read_bytes())
+
+    def test_perfiles_del_mismo_arnes_actualizan_sus_bloques_independientemente(self):
+        perfiles = [self.destinos["codex"].parent, self.root / "otro codex"]
+        perfiles[1].mkdir()
+        for texto in ("Primera regla", "Segunda regla"):
+            self.plantilla.write_text(texto, encoding="utf-8")
+            for perfil in perfiles:
+                os.environ["CODEX_HOME"] = str(perfil)
+                resultado = sync.sincronizar_destinos()["codex"]
+                self.assertEqual(resultado["estado"], sync.EstadoDestino.SINCRONIZADO)
+                self.assertIn(texto, (perfil / "AGENTS.md").read_text(encoding="utf-8"))
 
     def test_ignora_enlaces_incluso_al_forzar(self):
         ruta = self.destinos["claude"]

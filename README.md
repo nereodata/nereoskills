@@ -38,7 +38,9 @@ Una instalación por usuario basta para los proyectos que tienen `task_config.ya
 
 Con perfiles personalizados se usa `CODEX_HOME`, `CLAUDE_HOME` (o `CLAUDE_CONFIG_DIR`) o `AGY_HOME` como carpeta del archivo. Escribe tus preferencias fuera del bloque delimitado por `<!-- adevv:inicio -->` y `<!-- adevv:fin -->`. Si el bloque está editado, incompleto o duplicado, `adevv instalar` indica el archivo en conflicto y lo conserva incluso con `--forzar`. Guarda lo que quieras mantener fuera del bloque, retira solo el bloque conflictivo y repite la instalación.
 
-Los commits locales se hacen sin pedir aprobación tras validar la rama y la ficha. Enviar cambios al remoto con `git push`, abrir o cerrar una versión y publicarla requieren autorización expresa.
+En la versión 1.5.3 los commits locales se hacen sin pedir aprobación tras validar la rama y la ficha. Enviar cambios al remoto con `git push`, abrir o cerrar una versión y publicarla requieren autorización expresa.
+
+Si vuelves a una versión sin reglas globales, como la 1.5.2, la CLI 1.5.3 retira solo los bloques que coinciden con la huella guardada para cada perfil. Conserva tus instrucciones y avisa si hay conflictos. En la 1.5.2 la skill `commit` vuelve a pedir aprobación. Si alternas entre varios perfiles del mismo arnés, ejecuta `adevv instalar` en cada uno antes de reiniciar sus sesiones.
 
 Las actualizaciones, también `adevv actualizar X.Y.Z`, se instalan aunque haya bucles en marcha. Cada versión ocupa su propia carpeta y las versiones existentes se conservan sin sobrescribir. Los motores desde v0.5 toman la versión activa al terminar su paso actual; el gateway la toma entre vueltas de polling. Desde v1.0.0 solo recargan si el destino es de v0.5.0 o posterior y acepta sus opciones; si no (por ejemplo, al volver atrás a una versión anterior), siguen con su versión, conservan su PID y avisan una vez en su log y por Telegram de que hace falta reiniciarlos. Los motores anteriores requieren reinicio manual, según el aviso de actualización; al volver atrás a una versión anterior a v0.5.0, los de v0.5.0 a v0.6.1 se detienen al terminar su paso.
 

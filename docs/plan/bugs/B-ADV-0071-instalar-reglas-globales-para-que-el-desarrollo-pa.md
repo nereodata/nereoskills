@@ -8,7 +8,7 @@ version: "v1.5.3"
 created_at: 2026-12-26
 updated_at: 2026-12-26
 depende_de: []
-status: in_progress
+status: completed
 ---
 
 # B-ADV-0071 · Aplicar las reglas de Adevv al iniciar un chat directo
@@ -53,3 +53,11 @@ Se reprodujo la pérdida de huellas y se añadió cobertura de la reanudación c
 **Adevv** · estado `in_progress`.
 
 Hades rechazó la entrega. Ver docs/review/code_reviews/B-ADV-0071-code-review.md.
+
+## Segunda corrección tras la revisión · 2026-12-26
+
+Artemisa (Codex) reprodujo los dos hallazgos de Hades. La CLI 1.5.3 usa su propio sincronizador al activar una versión sin plantilla porque el de 1.5.2 dejaba vigente la orden de confirmar sin aprobación. Al activar o reanudar, comprueba la huella antes de retirar cada bloque, conserva los bytes externos y señala los conflictos incluso con `--forzar`. En Codex revisa también el archivo alternativo por si cambió la preferencia. Las huellas se guardan por ruta normalizada para que dos perfiles del mismo arnés puedan actualizarse por separado. Se mantiene la lectura de las huellas anteriores por nombre.
+
+Con la etiqueta local `v1.5.2` (`f5e1950261`), perfiles temporales, catálogo y detección de procesos simulados, se verificaron la vuelta inmediata, la aplazada y la vuelta con ediciones personales en los tres bloques. Se comprobó el contenido de cada archivo, la aprobación en la skill `commit`, la reinstalación y el estado de cada destino en `adevv --version`.
+
+Pasaron 28 pruebas focalizadas y la comprobación de limpieza de instrucciones. La suite completa `python -m tests.suite` registró 270 correctas y 2 omitidas por requerir POSIX. Ruff pasó el lint de los tres módulos y el formato de `sync.py`, las pruebas y el tramo modificado de `updater.py`.

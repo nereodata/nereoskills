@@ -211,8 +211,8 @@ _FIN = "<!-- adevv:fin -->"
 class _Regla(NamedTuple):
     ruta: Path
     anterior: bytes | None
-    contenido: bytes
-    huella: str
+    contenido: bytes | None
+    huella: str | None
 
 
 def _ruta_regla(destino: str, base: Path) -> Path:
@@ -237,14 +237,17 @@ def _leer_personal(ruta: Path) -> bytes | None:
         return None
 
 
-def _preparar_regla(ruta: Path, plantilla: Path, registrada: str | None) -> _Regla:
+def _preparar_regla(ruta: Path, plantilla: Path | None, registrada: str | None) -> _Regla:
     """Conserva el contenido personal fuera del bloque, incluidos BOM y finales de línea."""
     anterior = _leer_personal(ruta)
     texto = (anterior or b"").decode("utf-8")
     salto = "\r\n" if "\r\n" in texto else "\n"
-    regla = plantilla.read_text(encoding="utf-8").strip()
-    bloque = "\n".join((_INICIO, regla, _FIN))
-    huella = calcular_sha256(bloque.encode("utf-8"))
+    bloque = ""
+    huella = None
+    if plantilla is not None:
+        regla = plantilla.read_text(encoding="utf-8").strip()
+        bloque = "\n".join((_INICIO, regla, _FIN))
+        huella = calcular_sha256(bloque.encode("utf-8"))
     if _INICIO in texto or _FIN in texto:
         if texto.count(_INICIO) != 1 or texto.count(_FIN) != 1 or texto.index(_INICIO) >= texto.index(_FIN):
             raise ValueError("Marcadores de Adevv ambiguos")
@@ -255,14 +258,49 @@ def _preparar_regla(ruta: Path, plantilla: Path, registrada: str | None) -> _Reg
         if calcular_sha256(actual.encode("utf-8")) != registrada:
             raise ValueError("Bloque de Adevv editado")
         texto = texto[:inicio] + bloque.replace("\n", salto) + texto[fin:]
-    else:
+    elif plantilla is not None:
         separador = "" if not texto.lstrip("\ufeff") else salto if texto.endswith("\n") else salto * 2
         texto += separador + bloque.replace("\n", salto) + salto
+    else:
+        return _Regla(ruta, anterior, anterior, None)
     return _Regla(ruta, anterior, texto.encode("utf-8"), huella)
+
+
+def _planificar_reglas(
+    destino: str, base: Path, origen: Path, reglas: dict[str, str], conflictos: list[str]
+) -> list[_Regla]:
+    plantilla: Path | None = origen / "adevv/reglas_globales.md"
+    if not plantilla.is_file():
+        plantilla = None
+    if destino == "codex" and plantilla is None:
+        # La preferencia puede haber cambiado desde la instalación.
+        rutas = [base / "AGENTS.md", base / "AGENTS.override.md"]
+    else:
+        try:
+            rutas = [_ruta_regla(destino, base)]
+        except (OSError, ValueError):
+            conflictos.append("AGENTS.override.md")
+            return []
+
+    pendientes = []
+    for ruta in rutas:
+        # Las primeras instalaciones guardaban solo el nombre, sin el perfil.
+        clave = os.path.normcase(ruta)
+        registrada = reglas.get(clave, reglas.get(ruta.name))
+        try:
+            regla = _preparar_regla(ruta, plantilla, registrada)
+        except (OSError, ValueError):
+            conflictos.append(ruta.name)
+            continue
+        if regla.contenido != regla.anterior or reglas.get(clave) != regla.huella:
+            pendientes.append(regla)
+    return pendientes
 
 
 def _escribir_regla(regla: _Regla) -> None:
     """No truncar el archivo personal ni pisar una edición posterior a la planificación."""
+    if regla.contenido is None:
+        return
     ruta = regla.ruta
     with tempfile.NamedTemporaryFile(dir=ruta.parent, delete=False) as archivo:
         temporal = Path(archivo.name)
@@ -342,16 +380,7 @@ def planificar_sincronizacion(
     # después de ejecutar el sincronizador de la versión entrante.
     reglas = get_sync_registry("reglas-" + destino_key)
     reglas = dict(reglas) if isinstance(reglas, dict) else {}
-    regla = None
-    plantilla = origen_dir / "adevv/reglas_globales.md"
-    if plantilla.is_file():
-        ruta = base_dir / "AGENTS.override.md"
-        try:
-            ruta = _ruta_regla(destino_key, base_dir)
-            regla = _preparar_regla(ruta, plantilla, reglas.get(ruta.name))
-        except (OSError, ValueError):
-            conflictos.append(ruta.name)
-    actualizar_regla = regla and (regla.contenido != regla.anterior or reglas.get(regla.ruta.name) != regla.huella)
+    pendientes = _planificar_reglas(destino_key, base_dir, origen_dir, reglas, conflictos)
 
     acciones_escribir: Dict[str, Tuple[Path, bytes, str]] = {}
     adopciones: Dict[str, str] = {}
@@ -420,7 +449,7 @@ def planificar_sincronizacion(
                             pass
 
     sin_cambios = (
-        not actualizar_regla
+        not pendientes
         and len(acciones_escribir) == 0
         and len(acciones_borrar) == 0
         and len(conflictos) == 0
@@ -429,7 +458,7 @@ def planificar_sincronizacion(
 
     if conflictos:
         estado = EstadoDestino.INCOMPLETO
-    elif version_registrada != version or not registro_valido or actualizar_regla:
+    elif version_registrada != version or not registro_valido or pendientes:
         estado = EstadoDestino.DESFASADO
     else:
         estado = EstadoDestino.SINCRONIZADO
@@ -447,7 +476,7 @@ def planificar_sincronizacion(
         "sin_cambios": sin_cambios,
         "archivos_sin_cambio": archivos_sin_cambio,
         "registro_anterior": archivos_registrados,
-        "regla": regla,
+        "reglas_pendientes": pendientes,
         "reglas": reglas,
     }
 
@@ -552,15 +581,19 @@ def sincronizar_destinos(
                 pass
 
         conflictos = plan.get("conflictos", [])
-        regla = plan["regla"]
-        if regla:
+        for regla in plan["reglas_pendientes"]:
             try:
                 if regla.anterior != regla.contenido:
                     _escribir_regla(regla)
                     escritos += 1
-                if plan["reglas"].get(regla.ruta.name) != regla.huella:
-                    plan["reglas"][regla.ruta.name] = regla.huella
-                    set_sync_registry("reglas-" + destino_key, plan["reglas"])
+                reglas = plan["reglas"]
+                clave = os.path.normcase(regla.ruta)
+                reglas.pop(regla.ruta.name, None)
+                if regla.huella is None:
+                    reglas.pop(clave, None)
+                else:
+                    reglas[clave] = regla.huella
+                set_sync_registry("reglas-" + destino_key, reglas)
             except (OSError, ValueError):
                 conflictos.append(regla.ruta.name)
         estado_final = EstadoDestino.INCOMPLETO if conflictos else EstadoDestino.SINCRONIZADO

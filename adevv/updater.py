@@ -395,7 +395,9 @@ def _activar_version_publicada(
     })
 
     sync_module_path = target_dir / "adevv" / "sync.py"
-    if sync_module_path.exists() and not sincronizacion_bloqueada():
+    # Las versiones sin plantilla desconocen cómo retirar la regla de la versión saliente.
+    con_reglas = (target_dir / "adevv/reglas_globales.md").is_file()
+    if con_reglas and sync_module_path.exists() and not sincronizacion_bloqueada():
         try:
             spec = importlib.util.spec_from_file_location("adevv_incoming_sync", str(sync_module_path))
             if spec and spec.loader:
@@ -412,7 +414,10 @@ def _activar_version_publicada(
     desfasados = []
     for t_key, r in res_sync.items():
         if r.get("estado") in (EstadoDestino.DESFASADO, EstadoDestino.INCOMPLETO):
-            desfasados.append(f"{r.get('nombre', t_key)}: {r.get('detalle') or 'archivo de agente bloqueado'}")
+            detalle = r.get("detalle")
+            if not detalle and r.get("conflictos"):
+                detalle = f"conflicto en {', '.join(r['conflictos'][:20])}"
+            desfasados.append(f"{r.get('nombre', t_key)}: {detalle or 'archivo de agente bloqueado'}")
 
     limpiar_versiones_antiguas()
     return True, "OK", desfasados
