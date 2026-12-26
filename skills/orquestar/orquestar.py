@@ -750,6 +750,11 @@ def construir_prompt_paso(root: Path, paso: str, arg: str | None) -> str:
             contexto_extra = (
                 f"\n\nCorrige los hallazgos pendientes en `{rev.relative_to(root).as_posix()}` antes de cerrar."
             )
+            evaluacion = rev.with_name(f"{arg}-replanteamiento.md")
+            if evaluacion.is_file():
+                contexto_extra += (
+                    f" Lee también la decisión independiente en `{evaluacion.relative_to(root).as_posix()}`."
+                )
     elif arg and paso == "resolver-version":
         arq = root / "docs" / "review" / "versions" / f"{arg}-arquitectura.md"
         contexto_extra = (
@@ -881,7 +886,16 @@ def _pregunta_pendiente(root, iid):
 
 
 def _invocar_con_reservas(
-    root: Path, rol: str, paso: str, iid: str, prompt_final: str, reanudar=None, *, informes=()
+    root: Path,
+    rol: str,
+    paso: str,
+    iid: str,
+    prompt_final: str,
+    reanudar=None,
+    *,
+    informes=(),
+    sesiones=None,
+    prompt_reanudacion=None,
 ) -> tuple[int, dict, str]:
     """Ejecuta un rol probando reservas ante cuota agotada, acceso denegado, timeout/inactividad o arnés ausente."""
     if reanudar:
@@ -900,6 +914,16 @@ def _invocar_con_reservas(
     cfg_root = config(root)
     candidatos = [cfg_base] if reanudar or cfg_base.get("estricto") else [cfg_base] + lista_reservas(cfg_base)
     disponibles = configuraciones_con_cuota(root, candidatos)
+    perfil_solicitado = [solicitado["arnes"], solicitado["modelo"], solicitado.get("esfuerzo")]
+    hilo_anterior = sesiones.get(rol, {}) if sesiones is not None else {}
+    if not reanudar and hilo_anterior.get("solicitado") == perfil_solicitado:
+        # Una reserva que ya hizo trabajo conserva su hilo mientras siga disponible.
+        disponibles.sort(
+            key=lambda c: (
+                [c.get("harness", "agy"), c.get("model") or "predeterminado", c.get("effort")]
+                != hilo_anterior.get("perfil")
+            )
+        )
     if not disponibles:
         motivo = (
             f"Perfil estricto: {solicitado['arnes']}/{solicitado['modelo']} está en espera de cuota."
@@ -943,7 +967,14 @@ def _invocar_con_reservas(
         if any(str(cand.get(campo) or "").lstrip().startswith("-") for campo in ("model", "effort")):
             ultimo_ausente = sin_arranque(1, "Modelo o esfuerzo inválido en el perfil.")
             continue
-        plantilla = base_comando_agente(harness, "{prompt}", sesion=reanudar.get("sesion") if reanudar else None)
+        perfil_hilo = [harness, modelo, cand.get("effort")]
+        anterior = sesiones.get(rol, {}) if sesiones is not None else {}
+        sesion = (
+            reanudar.get("sesion")
+            if reanudar
+            else (supervision.sesion_valida(anterior.get("sesion")) if anterior.get("perfil") == perfil_hilo else None)
+        )
+        plantilla = base_comando_agente(harness, "{prompt}", sesion=sesion)
         if not plantilla:
             ultimo_ausente = sin_arranque(
                 1, f"Sin aislamiento compatible para {harness}. No se ejecutó el modelo ni su esfuerzo."
@@ -964,9 +995,8 @@ def _invocar_con_reservas(
                 f"en vez de {solicitado['arnes']}/{solicitado['modelo']}.",
                 flush=True,
             )
-        base_cmd = [exe] + [(prompt_final if tok == "{prompt}" else tok) for tok in plantilla[1:]]
-        cmd = con_modelo(base_cmd, harness, cand)
-        entrada = None if "{prompt}" in plantilla[1:] else prompt_final
+        if anterior and not sesion and anterior.get("perfil") != perfil_hilo:
+            print(f"[orquestar] AVISO: {rol} {iid}, cambio de modelo; se abre un hilo nuevo.", flush=True)
         env = os.environ.copy()
         env["ORQUESTAR_PASO"] = paso
         env["ORQUESTAR_ID"] = iid or ""
@@ -975,23 +1005,56 @@ def _invocar_con_reservas(
 
         timeout, inactividad = perfiles.plazos_arnes(cand, cfg_root)
 
-        try:
-            codigo, m, salida = lanzar(
-                cmd,
-                root,
-                harness,
-                entrada=entrada,
-                timeout=timeout,
-                env=env,
-                inactividad=inactividad,
-                modelo=modelo,
-                contexto={"rol": rol, "paso": paso, "id": iid, "esfuerzo": cand.get("effort")},
-                pendiente=lambda: _pregunta_pendiente(root, iid),
-                informes=informes,
-            )
-        except OSError as exc:
-            codigo, m, salida = 1, {"sin_arranque": True}, f"Fallo de arranque: {exc}"
+        def invocar_hilo(sesion_actual):
+            plantilla_actual = base_comando_agente(harness, "{prompt}", sesion=sesion_actual)
+            mandato = prompt_reanudacion if sesion_actual and prompt_reanudacion else prompt_final
+            base_cmd = [exe] + [(mandato if tok == "{prompt}" else tok) for tok in plantilla_actual[1:]]
+            cmd = con_modelo(base_cmd, harness, cand)
+            entrada = None if "{prompt}" in plantilla_actual[1:] else mandato
+            try:
+                return lanzar(
+                    cmd,
+                    root,
+                    harness,
+                    entrada=entrada,
+                    timeout=timeout,
+                    env=env,
+                    inactividad=inactividad,
+                    modelo=modelo,
+                    contexto={"rol": rol, "paso": paso, "id": iid, "esfuerzo": cand.get("effort")},
+                    pendiente=lambda: _pregunta_pendiente(root, iid),
+                    informes=informes,
+                )
+            except OSError as exc:
+                return 1, {"sin_arranque": True}, f"Fallo de arranque: {exc}"
+
+        codigo, m, salida = invocar_hilo(sesion)
+        if sesiones is not None and sesion and codigo and supervision.sesion_perdida(salida):
+            if not (root / PARADA).exists() and (not (root / ".git").exists() or not entrega.cambios(root)):
+                print(f"[orquestar] AVISO: {rol} {iid}, hilo perdido; se abre uno nuevo.", flush=True)
+                registrar(
+                    root,
+                    {
+                        "tipo": "supervision",
+                        "fecha": ahora(),
+                        "rol": rol,
+                        "paso": paso,
+                        "id": iid,
+                        "diagnostico": "sesion_perdida",
+                        "decision": "hilo_nuevo",
+                    },
+                )
+                sesiones.pop(rol, None)
+                sesion = None
+                codigo, m, salida = invocar_hilo(None)
         m.update(contexto_perfil, arnes=harness, modelo=modelo, esfuerzo=cand.get("effort"))
+        if sesiones is not None:
+            hilo = supervision.sesion_valida(m.get("sesion")) or (sesion if not codigo else None)
+            if hilo and not (codigo and supervision.sesion_perdida(salida)):
+                m["sesion"] = hilo
+                sesiones[rol] = {"perfil": perfil_hilo, "solicitado": perfil_solicitado, "sesion": hilo}
+            elif not codigo or (sesion and supervision.sesion_perdida(salida)):
+                sesiones.pop(rol, None)
 
         pregunta = _pregunta_pendiente(root, iid)
         motivo = m.get("intervencion") or pregunta
@@ -1083,12 +1146,16 @@ def _restaurar_informe(ruta: Path, anterior: bytes | None) -> None:
         ruta.write_bytes(anterior)
 
 
-def _invocar_supervisado(root, rol, paso, iid, mandato, reintentos, *, ref=None, informes=()):
+def _invocar_supervisado(
+    root, rol, paso, iid, mandato, reintentos, *, ref=None, informes=(), sesiones=None, prompt_reanudacion=None
+):
     """Recuperar dentro del mismo paso, antes de validar o confirmar la entrega parcial."""
     recuperacion = supervision.Recuperacion(supervision.limite(config(root), reintentos))
     reanudar = None
     rutas_informe = tuple(ruta for ruta, _ in informes)
     opciones = {"informes": rutas_informe} if rutas_informe else {}
+    if sesiones is not None:
+        opciones.update(sesiones=sesiones, prompt_reanudacion=prompt_reanudacion)
     while True:
         args = (root, rol, paso, iid, mandato)
         codigo, m, salida = (
@@ -1448,7 +1515,7 @@ def _dictamen_explicito(texto: str) -> bool:
 
 
 def _ejecutar_revision_directa(
-    root: Path, paso: str, arg: str | None, rama: str, reintentos_arnes=None
+    root: Path, paso: str, arg: str | None, rama: str, reintentos_arnes=None, *, sesiones=None
 ) -> tuple[str, dict]:
     """Invoca directamente a Hades desde Python sin agente secretario intermedio."""
     renovar_huella = (
@@ -1494,8 +1561,24 @@ def _ejecutar_revision_directa(
         informes = [(destino, bytes_antes)]
         if destino_nuevo != destino:
             informes.append((destino_nuevo, None))
+        resumen = (
+            f"Retoma tu revisión independiente de {arg}; comprueba los cambios de esta ronda frente a los hallazgos "
+            f"anteriores y la ficha. Si existe el informe {arg}-replanteamiento.md, consulta la decisión independiente. "
+            "No reabras hallazgos ya resueltos sin nueva evidencia. "
+            f"Escribe el dictamen actual en `{destino_nuevo.relative_to(root).as_posix()}` con "
+            "**Veredicto:** APROBADO o RECHAZADO. No edites código ni escribas en Git."
+        )
         codigo, m, salida = _invocar_supervisado(
-            root, "hades", paso, arg or "", mandato, reintentos_arnes, ref=referencia, informes=informes
+            root,
+            "hades",
+            paso,
+            arg or "",
+            mandato,
+            reintentos_arnes,
+            ref=referencia,
+            informes=informes,
+            sesiones=sesiones,
+            prompt_reanudacion=resumen,
         )
         if referencia:
             entrega.verificar_referencia(root, referencia)
@@ -1584,7 +1667,7 @@ def _ejecutar_revision_directa(
     return "SIN_PROGRESO", m
 
 
-def _ejecutar_paso(root, rol, paso, arg, rama, prompt, docs, reintentos_arnes=None):
+def _ejecutar_paso(root, rol, paso, arg, rama, prompt, docs, reintentos_arnes=None, *, sesiones=None):
     """El agente edita. El padre valida la entrega y se ocupa de Git."""
     semilla = root / docs / "requirements.md" if paso == "ciclo-requisitos" else None
     ref = entrega.iniciar(root, rama, semilla=semilla) if (root / ".git").exists() else None
@@ -1594,7 +1677,23 @@ def _ejecutar_paso(root, rol, paso, arg, rama, prompt, docs, reintentos_arnes=No
         entrega.comprobar_ruta(root, ficha)
     elif paso in ("task-dev", "bug-fix"):
         raise entrega.EntregaError(f"No se encontró la ficha {arg}")
-    codigo, m, salida = _invocar_supervisado(root, rol, paso, arg or "", prompt, reintentos_arnes, ref=ref)
+    resumen = (
+        f"Retoma la ficha {arg} en el paso {paso}. Lee la ficha y el último dictamen de Hades; "
+        "si hay un informe de replanteamiento, aplica su decisión concreta. Corrige lo pendiente, "
+        "aprovecha las pruebas válidas y verifica el resultado real. Deja las ediciones sin preparar y "
+        "la ficha cerrada si corresponde; no cambies de rama ni escribas en Git."
+    )
+    codigo, m, salida = _invocar_supervisado(
+        root,
+        rol,
+        paso,
+        arg or "",
+        prompt,
+        reintentos_arnes,
+        ref=ref,
+        sesiones=sesiones,
+        prompt_reanudacion=resumen,
+    )
     if not ref:
         return codigo, m, salida
     entrega.verificar_referencia(root, ref)
@@ -2158,6 +2257,121 @@ def _persistir_fallo_suite(root, altas, version, comando, codigo, huella, salida
     return ""
 
 
+def _evidencia_actual_verde(root: Path, huella: str, iid: str) -> bool:
+    """No aceptar por arbitraje una huella sin comprobaciones verdes o con una en rojo."""
+    ultimas = {}
+    for _, fila, _ in registro_metricas.analizar(registro_metricas.instantanea(root / EVIDENCIAS)):
+        if fila and fila.get("huella") == huella and fila.get("comando"):
+            ultimas[fila["comando"]] = fila.get("codigo")
+    if not ultimas or any(codigo != 0 for codigo in ultimas.values()):
+        return False
+    # La evidencia de cualquier otra ficha no acredita esta entrega. Solo se consulta al arbitrar.
+    return any(
+        fila
+        and fila.get("tipo") == "verificacion"
+        and fila.get("id") == iid
+        and fila.get("arbol") == huella
+        and fila.get("codigo") == 0
+        and ultimas.get(" ".join(str(fila.get("comando", "")).split())) == 0
+        for _, fila, _ in registro_metricas.analizar(registro_metricas.instantanea(root / METRICAS))
+    )
+
+
+def _replantear_tarea(root, iid, rama, ciclo, reintentos_arnes=None):
+    """Arbitraje excepcional de una ficha, nunca una nueva revisión ordinaria."""
+    ficha = fichero_de(root, iid)
+    informe = root / "docs/review/code_reviews" / f"{iid}-code-review.md"
+    destino = informe.with_name(f"{iid}-replanteamiento.md")
+    for ruta in (ficha, informe, destino):
+        entrega.comprobar_ruta(root, ruta)
+    ref = entrega.iniciar(root, rama) if (root / ".git").exists() else None
+    huella = huella_producto(root)
+    verde = _evidencia_actual_verde(root, huella, iid)
+    sello = hashlib.sha256(informe.read_text(encoding="utf-8").encode()).hexdigest()
+    mandato = (
+        f"Eres un evaluador independiente de Artemisa y Hades. La ficha {iid} ha acumulado "
+        f"{ciclo['rechazos']} rechazos. Lee `{ficha.relative_to(root).as_posix()}`, PROJECT.md si existe, "
+        f"el dictamen `{informe.relative_to(root).as_posix()}` y hasta sus dos versiones anteriores en Git. "
+        "Contrasta el objetivo, el impacto real, las correcciones y las pruebas; valora si queda un defecto "
+        "material o si se están encadenando variantes marginales de una solución suficientemente buena. "
+        f"Evidencia determinista vigente en verde: {'sí' if verde else 'no'}. "
+        "No edites archivos ni Git. Devuelve exactamente una primera línea DECISION: APROBAR, CONTINUAR o BLOQUEAR "
+        "y después explica brevemente qué hallazgos son relevantes, por qué y la acción concreta. "
+        "APROBAR solo si cumple el objetivo y las pruebas reales de esta ficha cubren sus criterios de aceptación; "
+        "no basta un comando verde irrelevante. CONTINUAR solo con una "
+        "corrección concreta y proporcionada; BLOQUEAR si falta intervención humana o el diseño no converge. "
+        + ("Ya se dio una oportunidad adicional: decide APROBAR o BLOQUEAR." if ciclo["continuado"] else "")
+    )
+    codigo, m, salida = _invocar_supervisado(
+        root, "evaluador", "replantear-tarea", iid, mandato, reintentos_arnes, ref=ref
+    )
+    if ref:
+        entrega.verificar_referencia(root, ref)
+        if entrega.cambios(root):
+            raise entrega.EntregaError("El evaluador no puede editar el proyecto")
+    if codigo or m.get("sin_cuota"):
+        mensaje = f"{iid}: evaluación independiente pendiente ({salida.strip()[-300:] or codigo})."
+        print(f"[orquestar] PARAR: {mensaje}", flush=True)
+        avisar(root, "bloqueo", mensaje)
+        return "PENDIENTE"
+    cabecera, _, razon = salida.strip().partition("\n")
+    match = re.fullmatch(r"DECISION:\s*(APROBAR|CONTINUAR|BLOQUEAR)", cabecera, re.I)
+    decision = match[1].upper() if match and razon.strip() else "BLOQUEAR"
+    if not match or not razon.strip():
+        razon = "El evaluador no emitió una decisión motivada válida."
+    if decision == "APROBAR" and (not verde or not _evidencia_actual_verde(root, huella_producto(root), iid)):
+        decision = "CONTINUAR"
+        razon = (
+            "No hay comprobaciones deterministas vigentes en verde. Verificar el trabajo real antes de aceptarlo.\n"
+            + razon
+        )
+    if decision == "CONTINUAR" and ciclo["continuado"]:
+        decision = "BLOQUEAR"
+        razon = "La corrección adicional no cerró el bucle; hace falta decidir el planteamiento.\n" + razon
+    if decision == "APROBAR":
+        cabecera = f"**Veredicto:** APROBADO\nProducto revisado: {huella}\nDictamen Hades: {sello}"
+        estado_ficha, pendiente = "completed", None
+    elif decision == "CONTINUAR":
+        cabecera = "**Decisión:** CONTINUAR"
+        estado_ficha, pendiente = "in_progress", None
+        ciclo["continuado"] = True
+    else:
+        cabecera = "**Decisión:** BLOQUEAR"
+        estado_ficha, pendiente = "blocked", "humano"
+    texto = f"{cabecera}\nEvaluador independiente: {m.get('arnes', '?')}/{m.get('modelo', '?')}\n\n{razon.strip()}\n"
+    destino.write_text(texto, encoding="utf-8")
+    intervencion._actualizar_estado_ficha(
+        ficha,
+        estado_ficha,
+        pendiente,
+        f"Evaluación independiente: {decision}. Ver {destino.relative_to(root).as_posix()}.",
+    )
+    if ref:
+        entrega.confirmar(
+            root, ref, f"docs(review): [{iid}] replanteamiento independiente {decision}", permitidas={ficha, destino}
+        )
+    registrar(
+        root,
+        {
+            **m,
+            "tipo": "agente",
+            "fecha": ahora(),
+            "rol": "evaluador",
+            "paso": "replantear-tarea",
+            "id": iid,
+            "rama": rama,
+            "codigo": codigo,
+            "decision": decision,
+        },
+    )
+    mensaje = f"{iid}: evaluación independiente {decision}. {razon.strip()[:900]}"
+    print(f"[orquestar] AVISO: {mensaje}", flush=True)
+    # Los dos destinos de parada deben usar el aviso ya disponible también en Telegram.
+    if decision != "CONTINUAR":
+        avisar(root, "bloqueo" if decision == "BLOQUEAR" else "fin", mensaje)
+    return decision
+
+
 def bucle(
     root: Path,
     docs: str = "docs/requirements",
@@ -2242,6 +2456,12 @@ def bucle(
             paso = est[1]
             arg = est[2] if len(est) > 2 else None
             rama = est[3] if len(est) > 3 else git("branch", "--show-current", cwd=root)
+            ciclo = None
+            if arg and paso in ("task-dev", "bug-fix", "revisar-tarea"):
+                ciclo = contexto_ejecucion.cargar_ciclo(root, rama, arg, git("rev-parse", "HEAD", cwd=root))
+            else:
+                contexto_ejecucion.cerrar_ciclo(root)
+            opciones_ciclo = {"sesiones": ciclo["sesiones"]} if ciclo is not None else {}
             pasos_hechos += 1
             etiqueta = " ".join(str(x) for x in (paso, arg, rama) if x)
             print(f"\n[orquestar] {pasos_hechos}. PASO: {etiqueta}", flush=True)
@@ -2258,7 +2478,9 @@ def bucle(
 
             # Pasos de revisión: Hades directo sin agente secretario
             if paso in perfiles.REVISION:
-                res_rev, m_rev = _ejecutar_revision_directa(root, paso, arg, rama, reintentos_arnes)
+                res_rev, m_rev = _ejecutar_revision_directa(root, paso, arg, rama, reintentos_arnes, **opciones_ciclo)
+                if ciclo is not None:
+                    contexto_ejecucion.guardar_ciclo(root, ciclo, git("rev-parse", "HEAD", cwd=root))
                 if res_rev == "CUOTA":
                     pasos_hechos = max(0, pasos_hechos - 1)
                     if _esperar_cuota_si_procede(root, espera_max) or (root / PARADA).exists():
@@ -2266,6 +2488,8 @@ def bucle(
                     print(f"[orquestar] PARAR: Hades sin cuota en {etiqueta}.", flush=True)
                     return 1
                 if res_rev == "OK":
+                    if ciclo is not None:
+                        contexto_ejecucion.cerrar_ciclo(root)
                     fallos_par.pop((paso, arg), None)
                     if paso == "revisar-version" and arg:
                         rondas_version.pop(arg, None)
@@ -2287,36 +2511,22 @@ def bucle(
                             f"Hades solicitó intervención humana en {rev_path.relative_to(root).as_posix()}.",
                         )
                         avisar(root, "bloqueo", f"{arg} bloqueada por Hades. {motivo_humano}")
-                        fallos_par.pop(("rechazo", arg), None)
                     else:
-                        n = fallos_par.get(("rechazo", arg), 0) + 1
-                        fallos_par[("rechazo", arg)] = n
-                        nueva_dif = None
-                        nota = ""
+                        ciclo["rechazos"] += 1
+                        n = ciclo["rechazos"]
+                        contexto_ejecucion.guardar_ciclo(root, ciclo, git("rev-parse", "HEAD", cwd=root))
                         if n > reintentos:
-                            dif_actual = perfiles.dificultad_de(root, arg, fichero_de)
-                            paso_dev = "bug-fix" if arg.startswith("B-") else "task-dev"
-                            estricto = any(
-                                perfiles.rol_de(root, paso_rol, dif_actual, arg, fichero_de)[1].get("estricto")
-                                for paso_rol in ("revisar-tarea", paso_dev)
-                            )
-                            if estricto:
-                                msg = f"{arg}: {n} rechazos de Hades; se detiene sin escalar el perfil estricto."
-                                print(f"[orquestar] PARAR: {msg}", flush=True)
-                                avisar(root, "bloqueo", msg)
+                            decision = _replantear_tarea(root, arg, rama, ciclo, reintentos_arnes)
+                            if decision in ("APROBAR", "BLOQUEAR"):
+                                contexto_ejecucion.cerrar_ciclo(root)
+                                if decision == "APROBAR":
+                                    continue
                                 return 1
-                            nueva_dif = _siguiente_dificultad(dif_actual)
-                            fallos_par[("rechazo", arg)] = 0
-                            if nueva_dif:
-                                print(
-                                    f"[orquestar] {arg}: {n} rechazos de Hades; escalando dificultad {dif_actual} -> {nueva_dif}.",
-                                    flush=True,
-                                )
-                                nota = (
-                                    f"Dificultad escalada automáticamente ({dif_actual} -> {nueva_dif}) "
-                                    f"tras {n} rechazos de Hades."
-                                )
-                        intervencion._actualizar_estado_ficha(ficha, "in_progress", nota=nota, dificultad=nueva_dif)
+                            if decision == "PENDIENTE":
+                                return 1
+                            contexto_ejecucion.guardar_ciclo(root, ciclo, git("rev-parse", "HEAD", cwd=root))
+                            continue
+                        intervencion._actualizar_estado_ficha(ficha, "in_progress")
                     if (root / ".git").exists() and ficha:
                         subprocess.run(
                             ["git", "add", str(ficha.relative_to(root))], cwd=root, env=_git_env(), check=False
@@ -2328,6 +2538,7 @@ def bucle(
                             check=False,
                         )
                     if motivo_humano:
+                        contexto_ejecucion.cerrar_ciclo(root)
                         registrar(
                             root,
                             {
@@ -2341,6 +2552,7 @@ def bucle(
                             },
                         )
                         return 1
+                    contexto_ejecucion.guardar_ciclo(root, ciclo, git("rev-parse", "HEAD", cwd=root))
                     continue
                 if res_rev == "RECHAZADO" and paso == "revisar-version" and arg:
                     msg = _confirmar_rechazo_version(root, arg, rama)
@@ -2381,7 +2593,11 @@ def bucle(
                 prompt = construir_prompt_paso(root, paso, arg)
                 rol_paso = "artemisa" if paso in perfiles.DESARROLLO else "atenea"
                 dif = perfiles.dificultad_de(root, arg, fichero_de)
-                codigo, m, salida = _ejecutar_paso(root, rol_paso, paso, arg, rama, prompt, docs, reintentos_arnes)
+                codigo, m, salida = _ejecutar_paso(
+                    root, rol_paso, paso, arg, rama, prompt, docs, reintentos_arnes, **opciones_ciclo
+                )
+                if ciclo is not None:
+                    contexto_ejecucion.guardar_ciclo(root, ciclo, git("rev-parse", "HEAD", cwd=root))
                 if salida:
                     print(salida, flush=True)
                 if m.get("sin_cuota"):

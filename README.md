@@ -2,7 +2,7 @@
 
 Este repositorio centraliza los **agentes**, **skills** y **workflows** reutilizables para herramientas de IA (Claude Code, Cursor, Antigravity, etc.) que siguen el estándar **Issue-as-Code distribuido v3.0**.
 
-La arquitectura separa **conocimiento** (skills) de **ejecución**: las skills definen procesos, criterios y playbooks. El **hilo principal** ejecuta las fases productivas **inline** (manteniendo el contexto acumulado), y delega la revisión en contexto aislado a **Hades**.
+La arquitectura separa **conocimiento** (skills) de **ejecución**: las skills definen procesos, criterios y playbooks. Artemisa y Hades trabajan secuencialmente sobre la misma carpeta y rama del proyecto, conservando sus hilos independientes durante cada ficha. Tras varios rechazos, un evaluador independiente reconsidera el enfoque y decide si la entrega es suficiente, necesita una corrección concreta o requiere intervención humana.
 
 ---
 

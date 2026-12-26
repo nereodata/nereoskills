@@ -23,7 +23,9 @@ Al cerrar una versión, el bucle revisa primero los manuales, tutoriales y guía
 
 Abre y cierra las versiones desde la carpeta principal. Si la anterior sigue abierta, el bucle indica qué versión hay que cerrar antes de abrir la siguiente. Los worktrees se reservan para peticiones explícitas de desarrollo paralelo.
 5. **Tope corto y bloqueo limpio**: si un ítem acumula `--reintentos` intentos sin progreso (2 por defecto), pasa a `status: blocked` con diagnóstico claro en lugar de ciclar indefinidamente.
-6. **Métricas append-only**: pasos, invocaciones a roles, verificaciones y eventos de cuota quedan registrados en `orquestar_metricas.jsonl` (`adevv metricas`, `adevv agentes`).
+6. **Convergencia y continuidad por ficha**: Artemisa y Hades conservan sus propios hilos mientras trabajan en la misma ficha, incluso al relanzar el bucle sobre el mismo commit. Si cambia o se pierde el modelo/sesión, se informa y se abre un hilo nuevo. Después de tres rechazos por defecto (`--reintentos` + 1), un evaluador independiente (`evaluador` en `orchestration.json`, Astra alto por defecto, reserva Neón alto) puede aceptar con pruebas pertinentes vigentes en verde, orientar una única corrección adicional o detener la ficha con una razón concreta. Su dictamen queda separado del de Hades. Las decisiones finales se muestran en el chat de ejecución y se notifican por Telegram si está configurado.
+
+7. **Métricas append-only**: pasos, invocaciones a roles, verificaciones y eventos de cuota quedan registrados en `orquestar_metricas.jsonl` (`adevv metricas`, `adevv agentes`).
 
 ### Perfiles estrictos por ficha
 

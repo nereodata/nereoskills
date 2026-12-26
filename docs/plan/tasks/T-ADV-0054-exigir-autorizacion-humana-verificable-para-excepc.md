@@ -5,7 +5,7 @@ type: tools
 weight: 10
 dificultad: dificil
 version: ""
-status: backlog
+status: superseded
 depende_de: [T-ADV-0048]
 origen: "Auditoría de Aprexx del 18 de diciembre de 2026 y petición de Iván sobre la integridad del proceso"
 created_at: 2026-12-18
@@ -28,3 +28,8 @@ Permitir una decisión excepcional de la persona responsable sin convertirla en 
 ## Revisión personal de Iván
 
 Pendiente antes de planificar. Elegir el canal de aprobación fiable y las acciones que nunca admiten excepción.
+
+
+## Sustitución del 25 de diciembre de 2026
+
+Por decisión expresa de Iván, el plan anterior de integridad de 1.5 se sustituye por T-ADV-0066, T-ADV-0067 y T-ADV-0068. No se da por implementada esta ficha. Se conserva la antigua candidata en `archive/v1.5-descartada-20261225` para consulta histórica, sin reabrir sus trabajos.

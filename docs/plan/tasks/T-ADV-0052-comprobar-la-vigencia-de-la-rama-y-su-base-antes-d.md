@@ -5,7 +5,7 @@ type: tools
 weight: 10
 dificultad: dificil
 version: ""
-status: backlog
+status: superseded
 depende_de: []
 origen: "Auditoría de Aprexx del 18 de diciembre de 2026 y petición de Iván sobre la integridad del proceso"
 created_at: 2026-12-18
@@ -28,3 +28,8 @@ Evitar continuar desde una rama obsoleta o un clon que llama main a una base de 
 ## Revisión personal de Iván
 
 Pendiente antes de planificar. Acordar qué acciones pueden continuar sin acceso al remoto y cómo distinguir una base local aceptada.
+
+
+## Sustitución del 25 de diciembre de 2026
+
+Por decisión expresa de Iván, el plan anterior de integridad de 1.5 se sustituye por T-ADV-0066, T-ADV-0067 y T-ADV-0068. No se da por implementada esta ficha. Se conserva la antigua candidata en `archive/v1.5-descartada-20261225` para consulta histórica, sin reabrir sus trabajos.

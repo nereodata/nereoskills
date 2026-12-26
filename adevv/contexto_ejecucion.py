@@ -78,3 +78,35 @@ def toca_superficie_critica(root: Path, rutas) -> list[str]:
         if any(norm == p.rstrip("/") or norm.startswith(p.rstrip("/") + "/") or fnmatch(norm, p) for p in patrones):
             tocadas.append(norm)
     return tocadas
+
+
+# Estado local del único ciclo activo. No contiene prompts ni dictámenes.
+_CICLO = Path(".adevv-metricas/ciclo-tarea.json")
+
+
+def cargar_ciclo(root: Path, rama: str, iid: str, head: str) -> dict:
+    try:
+        estado = json.loads((root / _CICLO).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        estado = {}
+    if (
+        not isinstance(estado, dict)
+        or (estado.get("rama"), estado.get("id"), estado.get("head")) != (rama, iid, head)
+        or not isinstance(estado.get("sesiones"), dict)
+        or not isinstance(estado.get("rechazos"), int)
+    ):
+        return {"rama": rama, "id": iid, "head": head, "sesiones": {}, "rechazos": 0, "continuado": False}
+    return estado
+
+
+def guardar_ciclo(root: Path, estado: dict, head: str) -> None:
+    destino = root / _CICLO
+    destino.parent.mkdir(exist_ok=True)
+    estado["head"] = head
+    temporal = destino.with_suffix(".tmp")
+    temporal.write_text(json.dumps(estado, ensure_ascii=False), encoding="utf-8")
+    temporal.replace(destino)
+
+
+def cerrar_ciclo(root: Path) -> None:
+    (root / _CICLO).unlink(missing_ok=True)

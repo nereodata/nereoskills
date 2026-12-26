@@ -1,0 +1,11 @@
+{
+  "version": "v1.5",
+  "base": "c6af3338f8e3a034a7f416fa52097b205a02e89f",
+  "huella": "22ef2ff30adacf335dbba504af5f039e1ab30be6f34be0e2b943db58f616c9c4",
+  "alcance": "Revisión directa de README y docs/orquestacion.md frente a los dos arreglos, modos de reanudación, decisión excepcional y avisos. README actualizado para reflejar trabajo secuencial y contexto independiente; documentación de orquestación describe el umbral, las tres decisiones y continuidad. Sin otras correcciones pendientes. Reconfirmado después de normalizar el checkout de Windows: el árbol Git candidato e integrado es exactamente el mismo (d5069c56b78e02e4d37fbb53a578cc637c80319d).",
+  "revisados": [
+    "README.md",
+    "docs/orquestacion.md"
+  ],
+  "correcciones": []
+}

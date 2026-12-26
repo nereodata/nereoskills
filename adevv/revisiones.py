@@ -358,6 +358,13 @@ def motivo_revision(root, iid, ficha=None, carpetas=None):
             return ""
         return "informe ausente"
     motivo = motivo_informe(informe)
+    if motivo == "informe rechazado":
+        # Un evaluador independiente puede cerrar el ciclo sin borrar el dictamen de Hades.
+        evaluacion = informe.with_name(f"{iid}-replanteamiento.md")
+        if evaluacion.is_file() and declaracion(evaluacion.read_text(encoding="utf-8"))[0] == "APROBADO":
+            sello = "Dictamen Hades: " + hashlib.sha256(informe.read_text(encoding="utf-8").encode()).hexdigest()
+            if sello in evaluacion.read_text(encoding="utf-8").splitlines()[:4]:
+                motivo, informe = "", evaluacion
     if not motivo and ficha and _es_recuperacion_suite(Path(ficha)):
         _, huella_revisada = declaracion(informe.read_text(encoding="utf-8"))
         if huella_revisada != huella_producto(root, carpetas=carpetas):
