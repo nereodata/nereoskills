@@ -32,7 +32,8 @@ Antes de cerrar y publicar ejecuta `adevv orquestar --aprobacion vX.Y.Z "cerrar 
   ```bash
   python -c "from pathlib import Path; from adevv.release_tools import publicar_version; publicar_version(Path.cwd(), 'vX.Y.Z')"
   ```
-- La función exige una revisión documental vigente, valida manifiestos, changelog y etiquetas, y prepara el merge en la carpeta principal. Evalúa `release.preflight` sobre el árbol integrado y reutiliza evidencias del mismo producto. Publica `main` y la etiqueta anotada mediante un único push atómico. Ante un fallo previo al push, vuelve a la rama original si el árbol sigue limpio. Si el preflight deja ediciones, las conserva e indica cómo revisar el estado.
+- Antes de integrar y de nuevo sobre el árbol integrado, la función exige una revisión documental vigente y un dictamen de arquitectura válido que cubra la última reparación de la suite. Si falta alguna revisión o hay un rechazo, reanuda `adevv orquestar` en la rama de la versión.
+- La función valida manifiestos, changelog y etiquetas, y prepara el merge en la carpeta principal. Evalúa `release.preflight` sobre el árbol integrado y reutiliza evidencias del mismo producto. Publica `main` y la etiqueta anotada mediante un único push atómico. Ante un fallo previo al push, vuelve a la rama original si el árbol sigue limpio. Si el preflight deja ediciones, las conserva e indica cómo revisar el estado.
 - Tras éxito queda en `main`. Eliminar la rama release cerrada con `git branch -d release/vX.Y`.
 
 ### 4. Verificación Post-Tag

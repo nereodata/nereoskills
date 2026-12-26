@@ -175,6 +175,15 @@ class EntregaTests(unittest.TestCase):
         self.assertEqual(historico.read_bytes(), rechazo)
         aprobado = informe.read_bytes()
         self.assertIn(f"Ficha: {self.iid}".encode(), aprobado)
+        with (
+            patch.dict(os.environ, ORQUESTAR_ID="", ORQUESTAR_PASO="manual"),
+            patch.object(motor, "_invocar_con_reservas", side_effect=implementar) as segunda,
+            patch("sys.stderr", new_callable=io.StringIO) as error,
+        ):
+            self.assertEqual(motor.agente(self.root, "artemisa", self.iid), 1)
+            segunda.assert_not_called()
+            self.assertIn(self.iid, error.getvalue())
+            self.assertIn("nueva ficha", error.getvalue())
         motor.intervencion._actualizar_estado_ficha(self.ficha, "completed", nota="Ajuste administrativo")
         (self.root / "otro.txt").write_text("otra entrega\n", encoding="utf-8")
         self.assertEqual(motor.estado(self.root)[1], "revisar-version")

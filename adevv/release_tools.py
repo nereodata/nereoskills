@@ -192,7 +192,7 @@ def validar_publicacion(
     declared = str((config.get("project") or {}).get("version", "")).lstrip("vV")
     if config and declared != norm_target:
         raise ReleaseValidationError("Versión desalineada del manifiesto task_config.yaml.")
-    pendientes = pendientes_cierre(repo_dir, target_tag, config)
+    pendientes = pendientes_cierre(repo_dir, target_tag, config, arquitectura=True)
     if pendientes:
         raise ReleaseValidationError("Cierre pendiente de revisión/trabajo:\n" + "\n".join(pendientes))
     remote_origin = _get_origin_url(repo_dir, origin_url)

@@ -354,6 +354,31 @@ def revisa_reparacion(informe, ronda):
     return f"Reparación de suite: {ronda}" in informe.read_text(encoding="utf-8").splitlines()[:6]
 
 
+def ultima_reparacion(items, version):
+    """Última ronda de reparación completada que debe cubrir la revisión transversal."""
+    vk = clave_version(version)
+    return max(
+        (
+            i["suite_ronda"]
+            for i in items
+            if i.get("suite_ronda")
+            and str(i.get("status")).strip().lower() == "completed"
+            and clave_version(i.get("version")) == vk
+        ),
+        default=None,
+    )
+
+
+def motivo_arquitectura(informe, items, version):
+    """Aplica el mismo criterio al seleccionar el siguiente paso y al publicar."""
+    if motivo := motivo_informe(informe):
+        return motivo
+    ronda = ultima_reparacion(items, version)
+    if ronda and not revisa_reparacion(informe, ronda):
+        return "falta revisar la última reparación de la suite"
+    return ""
+
+
 def diagnostico_revision(root, iid, ficha=None, carpetas=None):
     """Describe el bloqueo de revisión añadiendo causa de cuota si Hades quedó sin cuota."""
     motivo = motivo_revision(root, iid, ficha, carpetas)
@@ -371,8 +396,8 @@ def diagnostico_revision(root, iid, ficha=None, carpetas=None):
     return f"{iid}: {motivo}. {accion}Reanuda revisar-tarea con adevv orquestar y vuelve a validar el cierre."
 
 
-def pendientes_cierre(root, version, cfg=None, *, apertura=False):
-    """Trabajo sin resolver hasta la versión indicada. Solo revisar entregas de la actual."""
+def pendientes_cierre(root, version, cfg=None, *, apertura=False, arquitectura=False):
+    """Comprueba fichas pendientes y, para publicar, el dictamen transversal de la versión."""
     root = Path(root)
     limite = clave_version(version)
     if not limite:
@@ -394,6 +419,11 @@ def pendientes_cierre(root, version, cfg=None, *, apertura=False):
             mensaje = diagnostico_revision(root, iid, path, carpetas)
             if mensaje:
                 pendientes.append(mensaje)
+    if arquitectura:
+        informe = root / f"docs/review/versions/{nombre_version(limite)}-arquitectura.md"
+        motivo = motivo_arquitectura(informe, (fm for _, fm in fichas.values()), version)
+        if motivo:
+            pendientes.append(f"La revisión de arquitectura no está aprobada ({motivo}). Reanuda adevv orquestar.")
     return pendientes
 
 

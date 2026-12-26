@@ -45,7 +45,9 @@ Si ejecutas `adevv orquestar --agente artemisa --prompt "Resuelve T-DEM-0007"`, 
 
 El informe actual está en `docs/review/code_reviews/<ID>-code-review.md`. El motor registra la fecha, la ficha, la huella del producto y, cuando revisa un commit del bucle, su referencia. Al sustituir un dictamen, conserva la ronda anterior en `historial/` junto al informe. Si invocas a Hades antes de completar la ficha, guarda la revisión de avance en `historial/<ID>-code-review-avance-*.md`. La entrega final sigue pendiente de revisión.
 
-La limpieza del historial es manual. Una anotación, un cambio administrativo o un trabajo posterior mantienen las decisiones anteriores. Un nuevo fallo real de la suite abre otra ronda de reparación. Las pruebas siguen vinculadas a la huella del producto.
+Si la entrega ya tiene una revisión válida o una exención, Artemisa rechaza una segunda implementación individual sobre esa ficha. Registra el trabajo adicional en una nueva ficha. Las anotaciones administrativas conservan el dictamen y la limpieza del historial es manual.
+
+Tanto `/release` como `/cerrar` exigen un dictamen de arquitectura válido. El resumen de versión enlaza al informe en `docs/review/versions/<versión>-arquitectura.md`. Si falla la suite de cierre, la revisión transversal debe cubrir la última reparación. Las pruebas siguen vinculadas a la huella del producto.
 
 Ante una incoherencia, consulta `adevv orquestar --estado` o `adevv fichas-pendientes <versión>`. Si un informe identifica otra ficha, conserva los dos trabajos y comprueba su ubicación. Para recuperar un informe perdido, busca primero en `historial/`. Solo ante una incidencia o petición expresa, consulta `git log --all --oneline -- docs/review/code_reviews/T-DEM-0007-code-review.md` y examina el contenido con `git show <commit>:docs/review/code_reviews/T-DEM-0007-code-review.md`. Contrasta la ficha y la referencia antes de recuperar una copia en una ruta libre. Revisa también los archivos `.pendiente` que haya señalado el motor. Evita sobrescribir ediciones locales y vuelve a comprobar el cierre.
 

@@ -1166,6 +1166,8 @@ class OrquestadorLigeroTests(unittest.TestCase):
         self.escribir("docs/review/code_reviews/T-DEM-0001-code-review.md", "**Veredicto:** APROBADO\n")
         self.iniciar_git("release/v0.1")
         pasos = []
+        resumen = self.root / "docs/review/versions/v0.1-revision.md"
+        enlace = "[Revisión transversal](v0.1-arquitectura.md)"
 
         def fake_invocar(root, rol, paso, iid, prompt, cmd_override=None, **kw):
             pasos.append((rol, paso, iid))
@@ -1184,6 +1186,9 @@ class OrquestadorLigeroTests(unittest.TestCase):
                 )
                 return 0, {"modelos": {}, "duracion_s": 1}, "RECHAZADO"
             if paso == "resolver-version":
+                texto = resumen.read_text(encoding="utf-8")
+                self.assertIn(enlace, texto)
+                self.assertNotIn("aprobada", texto)
                 self.escribir("app.py", "V = 2\n")
                 return 0, {"modelos": {}, "duracion_s": 1}, "Resuelto"
             self.escribir("docs/review/versions/v0.1-arquitectura.md", "**Veredicto:** APROBADO\nSin hallazgos.\n")
@@ -1196,6 +1201,7 @@ class OrquestadorLigeroTests(unittest.TestCase):
             rc = motor.bucle(self.root, espera_max=0)
 
         self.assertEqual(rc, 0)
+        self.assertIn(enlace, resumen.read_text(encoding="utf-8"))
         self.assertEqual(
             pasos,
             [
@@ -1211,6 +1217,19 @@ class OrquestadorLigeroTests(unittest.TestCase):
         self.assertEqual(bugs[0]["version"], "")
         self.assertIn("Refactorizar helper secundario", bugs[0]["title"])
         self.assertIn("B-DEM-0001", self.git("ls-tree", "-r", "--name-only", "HEAD"))
+
+    def test_revision_anterior_solo_sustituye_la_linea_generada_y_conserva_notas(self):
+        anterior = "- Revisión transversal aprobada en `docs/review/versions/v0.1-arquitectura.md`.".encode()
+        resumen = self.escribir("docs/review/versions/v0.1-revision.md", "")
+        inicio = "\ufeff# Notas\r\n\r\n## Validación funcional\r\n".encode()
+        notas = "\r\n- Anotación manual sin salto final".encode()
+        resumen.write_bytes(inicio + anterior + notas)
+        for veredicto in ("RECHAZADO", "APROBADO"):
+            with patch.object(motor, "_invocar_supervisado", return_value=(0, {}, f"**Veredicto:** {veredicto}")):
+                motor._ejecutar_revision_directa(self.root, "revisar-version", "v0.1", "release/v0.1")
+            self.assertEqual(
+                resumen.read_bytes(), inicio + "- [Revisión transversal](v0.1-arquitectura.md)".encode() + notas
+            )
 
     def test_revisar_version_escala_con_preguntar_y_reanuda_tras_respuesta(self):
         self.escribir("app.py", "V = 1\n")

@@ -5,7 +5,6 @@ import re
 import subprocess
 from adevv import backlog, inventario, release_tools
 from adevv.revisiones import (
-    motivo_informe,
     pendientes_cierre,
     clave_version,
     nombre_version,
@@ -86,17 +85,12 @@ def validar(root, version, motor):
         if item["status"] not in inventario.CERRADO:
             motivo = "bloqueo" if item["status"] == "blocked" else "trabajo pendiente"
             raise ValueError(f"{motivo}: {item['id']} ({item['status']}).")
-    pendientes = pendientes_cierre(root, version)
+    pendientes = pendientes_cierre(root, version, arquitectura=True)
     if pendientes:
         raise ValueError("Cierre pendiente de revisión:\n" + "\n".join(pendientes))
     review = root / f"docs/review/versions/{version}-revision.md"
     if not review.exists():
         raise ValueError("Falta la revisión final de versión.")
-    arq = root / f"docs/review/versions/{version}-arquitectura.md"
-    if not arq.exists():
-        raise ValueError("Falta la revisión de arquitectura.")
-    if motivo_informe(arq) != "":
-        raise ValueError(f"La revisión de arquitectura no está aprobada ({motivo_informe(arq)}).")
     product = root / motor.PRODUCTO.format(v=version)
     decision = motor.decision_producto(product)
     if product.exists() and decision != "APLICADA":

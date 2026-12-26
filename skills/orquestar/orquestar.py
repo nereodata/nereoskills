@@ -47,13 +47,14 @@ from adevv.revisiones import (  # noqa: E402
     evidencia_vigente,
     extraer_hallazgos_version,
     huella_producto,
+    motivo_arquitectura,
     motivo_informe,
     motivo_revision,
     nombre_version,
     pide_humano,
     registrar_evidencia,
-    revisa_reparacion,
     sellar_informe,
+    ultima_reparacion,
 )
 from adevv import store as _adevv_store  # noqa: E402
 
@@ -557,18 +558,6 @@ def _producto_activa(root: Path, version: str) -> bool:
     return False
 
 
-def _ultima_reparacion(items, version):
-    vk = vkey(version)
-    return max(
-        (
-            i["suite_ronda"]
-            for i in items
-            if i["status"] == "completed" and i["suite_ronda"] and vkey(i["version"]) == vk
-        ),
-        default=None,
-    )
-
-
 def estado(root: Path, docs: str = "docs/requirements") -> tuple:
     """Deduce del disco la siguiente acción sin efectos secundarios."""
     root = Path(root)
@@ -677,9 +666,7 @@ def estado(root: Path, docs: str = "docs/requirements") -> tuple:
 
     # 4. Cierre de versión: revisión transversal y producto opcional
     arq = root / f"docs/review/versions/{v}-arquitectura.md"
-    if not arq.is_file():
-        return ("PASO", "revisar-version", v, rama_actual)
-    mot_arq = motivo_informe(arq)
+    mot_arq = motivo_arquitectura(arq, suyas, v)
     if mot_arq == "informe rechazado":
         pregunta_pend = intervencion.pendiente_para(root, v)
         if pregunta_pend:
@@ -692,9 +679,6 @@ def estado(root: Path, docs: str = "docs/requirements") -> tuple:
             return ("PASO", "revisar-version", v, rama_actual)
         return ("PASO", "resolver-version", v, rama_actual)
     if mot_arq:
-        return ("PASO", "revisar-version", v, rama_actual)
-    ronda = _ultima_reparacion(suyas, v)
-    if ronda and not revisa_reparacion(arq, ronda):
         return ("PASO", "revisar-version", v, rama_actual)
 
     informe_prod = root / PRODUCTO.format(v=v)
@@ -1342,6 +1326,10 @@ def agente(root: Path, rol: str, prompt: str, reintentos_arnes=None) -> int:
             for ruta in (informe, informe.with_name(f"{iid}-replanteamiento.md")):
                 entrega.comprobar_ruta(root, ruta)
                 protegidos[ruta] = ruta.read_bytes() if ruta.is_file() else None
+            if rol == "artemisa" and not motivo_revision(root, iid, ficha):
+                raise ValueError(
+                    f"{iid} ya tiene una revisión válida. Registra el trabajo adicional en una nueva ficha."
+                )
         codigo, m, salida = _invocar_supervisado(
             root,
             rol,
@@ -1400,7 +1388,16 @@ def agente(root: Path, rol: str, prompt: str, reintentos_arnes=None) -> int:
 
 def _asegurar_revision_version(root: Path, version: str) -> Path:
     rev_path = root / f"docs/review/versions/{version}-revision.md"
-    if not rev_path.is_file():
+    enlace = f"- [Revisión transversal]({version}-arquitectura.md)"
+    if rev_path.is_file():
+        # Los resúmenes antiguos anticipaban la aprobación. Conserva intactas las notas y los saltos de línea.
+        anterior = f"- Revisión transversal aprobada en `docs/review/versions/{version}-arquitectura.md`."
+        original = rev_path.read_bytes()
+        patron = rb"(?m)^" + re.escape(anterior.encode()) + rb"(?=\r?$)"
+        actualizado = re.sub(patron, enlace.encode(), original, count=1)
+        if actualizado != original:
+            rev_path.write_bytes(actualizado)
+    else:
         rev_path.parent.mkdir(parents=True, exist_ok=True)
         cerrados = [
             f"- **{i['id']}**: {i['title']}"
@@ -1409,8 +1406,7 @@ def _asegurar_revision_version(root: Path, version: str) -> Path:
         ]
         cuerpo = "\n".join(cerrados) or "- Sin tareas adicionales registradas."
         rev_path.write_text(
-            f"# Revisión final {version}\n\n## Tareas completadas\n{cuerpo}\n\n"
-            f"## Validación funcional\n- Revisión transversal aprobada en `docs/review/versions/{version}-arquitectura.md`.\n",
+            f"# Revisión final {version}\n\n## Tareas completadas\n{cuerpo}\n\n## Validación funcional\n{enlace}\n",
             encoding="utf-8",
         )
     return rev_path
@@ -1650,7 +1646,7 @@ def _ejecutar_revision_directa(
     root: Path, paso: str, arg: str | None, rama: str, reintentos_arnes=None, *, sesiones=None
 ) -> tuple[str, dict]:
     """Invoca directamente a Hades desde Python sin agente secretario intermedio."""
-    ronda = _ultima_reparacion(backlog(root), arg) if paso == "revisar-version" else None
+    ronda = ultima_reparacion(backlog(root), arg) if paso == "revisar-version" else None
     if paso == "revisar-plataforma":
         destino = root / "docs/requirements/platform_review.md"
         prompt = (
@@ -1756,10 +1752,6 @@ def _ejecutar_revision_directa(
             )
             return "SIN_PROGRESO", m
 
-    extras = []
-    if paso == "revisar-version" and arg:
-        entrega.comprobar_ruta(root, root / f"docs/review/versions/{arg}-revision.md")
-        extras.append(_asegurar_revision_version(root, str(arg)))
     try:
         veredicto, historico = sellar_informe(
             root,
@@ -1771,8 +1763,13 @@ def _ejecutar_revision_directa(
         )
         if not veredicto:
             _restaurar_informe(destino, bytes_antes)
-        elif referencia:
-            entrega.confirmar(root, referencia, msg, permitidas={destino, *extras, *historico})
+        else:
+            permitidas = {destino, *historico}
+            if paso == "revisar-version" and arg:
+                entrega.comprobar_ruta(root, root / f"docs/review/versions/{arg}-revision.md")
+                permitidas.add(_asegurar_revision_version(root, str(arg)))
+            if referencia:
+                entrega.confirmar(root, referencia, msg, permitidas=permitidas)
     except (OSError, ValueError, entrega.EntregaError):
         if (
             referencia

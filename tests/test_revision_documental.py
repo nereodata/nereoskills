@@ -137,6 +137,9 @@ class RevisionDocumentalTests(unittest.TestCase):
         self.assertEqual(revisiones, ["v1.1", "v1.1"])
         self.assertEqual(motor.estado(self.root)[1], "revisar-version")
         self.assertEqual(len([i for i in motor.backlog(self.root) if i["id"] == "T-DEM-0002"]), 1)
+        with self.assertRaisesRegex(release_tools.ReleaseValidationError, "arquitectura.*ausente"):
+            release_tools.validar_publicacion(self.root, self.version, origin_url=".")
+        self.escribir("docs/review/versions/v1.1-arquitectura.md", "**Veredicto:** APROBADO\n")
         self.assertEqual(release_tools.validar_publicacion(self.root, self.version, origin_url="."), (True, "OK"))
 
     def test_publicacion_bloquea_informe_incompleto_o_desactualizado(self):
@@ -151,6 +154,7 @@ class RevisionDocumentalTests(unittest.TestCase):
             '{"alcance":"El manual sigue vigente.","revisados":["docs/tutorial.md"],"correcciones":[]}'
         )
         self.escribir(revision.ruta.relative_to(self.root), json.dumps(informe))
+        self.escribir("docs/review/versions/v1.1-arquitectura.md", "**Veredicto:** APROBADO\n")
         self.assertEqual(release_tools.validar_publicacion(self.root, self.version, origin_url="."), (True, "OK"))
         self.escribir("comando.py", "NOMBRE = 'comando-alternativo'\n")
         with self.assertRaisesRegex(release_tools.ReleaseValidationError, "Falta una revisión documental vigente"):
@@ -252,6 +256,7 @@ class RevisionDocumentalTests(unittest.TestCase):
             '{"alcance":"Tutorial verificado.","revisados":["docs/tutorial.md"],"correcciones":[]}'
         )
         self.escribir(revision.ruta.relative_to(self.root), json.dumps(informe))
+        self.escribir("docs/review/versions/v1.1-arquitectura.md", "**Veredicto:** APROBADO\n")
         self.commit("dictamen")
         rama, head = self.git("branch", "--show-current"), self.git("rev-parse", "HEAD")
         antes = self.git("worktree", "list", "--porcelain")

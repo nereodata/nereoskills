@@ -159,6 +159,41 @@ class RevisionesReleaseTests(unittest.TestCase):
                 release_tools.publicar_version(self.root, "v1.1.2")
             run.assert_not_called()
 
+    def test_rechazo_transversal_impide_publicar_desde_release_y_telegram_antes_de_integrar(self):
+        version = "v1.1.2"
+        self.report("**Veredicto:** APROBADO\n")
+        self.write(f"docs/review/versions/{version}-revision.md", "Revisión final\n")
+        self.write(f"docs/review/versions/{version}-arquitectura.md", "**Veredicto:** RECHAZADO\n")
+        self.preparar_git()
+        cierre = motor.cargar_cierre_version()
+        antes = self.snapshot()
+        with (
+            patch.object(release_tools, "motivo_bloqueo", return_value=""),
+            patch.object(release_tools, "_git", wraps=release_tools._git) as git,
+            patch.object(cierre, "publicar") as publicar,
+            patch.object(motor, "pid_vivo", return_value=False),
+        ):
+            error = "arquitectura.*informe rechazado"
+            self.assertRegex(cierre.cerrar(self.root, f"{version} confirmo", motor), error)
+            publicar.assert_not_called()
+            with self.assertRaisesRegex(release_tools.ReleaseValidationError, error):
+                release_tools.publicar_version(self.root, version)
+            git.assert_called_once_with(self.root.resolve(), "branch", "--show-current")
+        self.assertEqual(antes, self.snapshot())
+
+    def test_publicacion_y_selector_exigen_revisar_la_ultima_reparacion_de_suite(self):
+        version = "v1.1.2"
+        self.item("B-ADV-0100", version, "completed", extra="suite_ronda: segunda\n")
+        self.report("**Veredicto:** APROBADO\nReparación de suite: segunda\n")
+        ruta = f"docs/review/versions/{version}-arquitectura.md"
+        self.write(ruta, "**Veredicto:** APROBADO\nReparación de suite: primera\n")
+        with patch.object(motor, "git", return_value=f"hotfix/{version}"):
+            self.assertEqual(motor.estado(self.root, "docs")[1], "revisar-version")
+        with self.assertRaisesRegex(release_tools.ReleaseValidationError, "arquitectura.*última reparación"):
+            release_tools.validar_publicacion(self.root, version)
+        self.write(ruta, "**Veredicto:** APROBADO\nReparación de suite: segunda\n")
+        self.assertEqual(release_tools.pendientes_cierre(self.root, version, arquitectura=True), [])
+
     def test_parche_anterior_no_bloquea_preflight_actual(self):
         self.item("B-ADV-0099", "v1.1.1", "completed")
         self.report("**Veredicto:** RECHAZADO\n", "B-ADV-0099")
