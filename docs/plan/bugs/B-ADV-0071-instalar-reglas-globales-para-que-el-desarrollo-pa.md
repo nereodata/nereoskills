@@ -5,10 +5,10 @@ type: bug
 weight: 20
 dificultad: dificil
 version: "v1.5.3"
-status: completed
 created_at: 2026-12-26
 updated_at: 2026-12-26
 depende_de: []
+status: in_progress
 ---
 
 # B-ADV-0071 · Aplicar las reglas de Adevv al iniciar un chat directo
@@ -39,3 +39,7 @@ Por indicación de Iván, los commits locales validados se hacen sin pedir aprob
 ## Verificación
 
 Las pruebas reprodujeron la ausencia del bloque global en v1.5.2. Con la corrección pasaron 263 pruebas y se omitieron 2 exclusivas de POSIX. Pasaron Ruff y la limpieza de instrucciones. Se probó la actualización, la conservación de preferencias y conflictos, y la doble instalación del paquete v1.5.3 con tres perfiles temporales y sin cambios en el proyecto consumidor. No se modificaron los perfiles personales ni se publicó la versión.
+
+**Adevv** · estado `in_progress`.
+
+Hades rechazó la entrega. Ver docs/review/code_reviews/B-ADV-0071-code-review.md.
