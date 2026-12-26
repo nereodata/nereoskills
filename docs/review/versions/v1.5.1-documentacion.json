@@ -1,8 +1,8 @@
 {
   "version": "v1.5.1",
   "base": "e2baf2bb35e42e81541bd2386f57e42721f56a48",
-  "huella": "98af396f716dc70b3fec63741c3e22e6056e3739810bbf0e0fec1a6a7bd587be",
-  "alcance": "Contrasté el README y la guía de orquestación con el parche de v1.5.1 y sus pruebas. Comprobé los controles de carpeta, rama, versión e inventario, los avisos y las aprobaciones por chat o Telegram. El README explica que las preguntas y respuestas respetan las fichas cerradas y que, si falla la escritura al reactivar una ficha, se puede reintentar con el mismo Q-ID. Ambas guías distinguen la entrega local de la revisión independiente. La guía detalla las exenciones N/A, la conservación de dictámenes y los bloqueos que impiden cerrar la versión.",
+  "huella": "f9033faa632787b57f3be8f207c7f964a3763ce360af5b00aafb1efc18595003",
+  "alcance": "Contrasté el README y la guía de orquestación con el parche de v1.5.1 y sus pruebas. Verifiqué los comandos de comprobación de carpeta, rama, versión e inventario, la diferencia entre avisos y aprobaciones y las respuestas por CLI o Telegram. El README explica que las preguntas y respuestas respetan las fichas cerradas y que se puede reutilizar el mismo Q-ID si falla la escritura. La guía y su diagrama reflejan la prioridad de las revisiones pendientes tras una entrega individual, las condiciones de exención N/A, la conservación de dictámenes y los bloqueos del cierre.",
   "revisados": [
     "README.md",
     "docs/orquestacion.md"
