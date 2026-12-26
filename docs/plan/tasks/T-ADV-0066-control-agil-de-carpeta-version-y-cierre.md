@@ -4,7 +4,7 @@ title: "Control ágil de carpeta, versión y cierre"
 type: tools
 weight: 100
 dificultad: media
-version: "v1.5.0"
+version: "v1.5.1"
 status: planned
 depende_de: []
 origen: "Decisión de Iván del 25 de diciembre de 2026: reconstrucción simplificada desde 1.4.0"
