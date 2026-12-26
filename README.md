@@ -8,28 +8,53 @@ La arquitectura separa **conocimiento** (skills) de **ejecución**: las skills d
 
 ## 🚀 Instalación y sincronización global
 
-Instala Adevv una sola vez por máquina mediante una única orden desde una versión publicada fija en el origen, y sincroniza las carpetas globales de tus arneses (Claude Code, Codex y Antigravity):
+Instala el ejecutable de Adevv para tu usuario y sincroniza las instrucciones globales de Claude Code, Codex y Antigravity.
 
 ```bash
-pip install --user git+https://github.com/nereodata/nereoskills.git@v0.1.0 && adevv instalar
+python -m pip install --user --upgrade git+https://github.com/nereodata/nereoskills.git@v1.5.3
+adevv instalar
 ```
 
-> Si usas `uv`: `uv tool install git+https://github.com/nereodata/nereoskills.git@v0.1.0 && adevv instalar`.
+> Si usas `uv`, sustituye la orden de pip por `uv tool install --force git+https://github.com/nereodata/nereoskills.git@v1.5.3`.
 > Si `adevv` no está en tu PATH, añade el directorio de scripts de usuario de Python (`%APPDATA%\Python\Python312\Scripts` en Windows o `~/.local/bin` en Linux/macOS).
+
+**Si vienes de una versión anterior a 1.5.3**, actualiza primero el ejecutable con pip o uv como se indica arriba, aunque `adevv --version` ya muestre el motor 1.5.3. Si aún tienes un motor anterior, ejecuta `adevv actualizar 1.5.3`. Termina con `adevv instalar` cuando ya no haya bucles activos y reinicia las sesiones de los arneses. Comprueba con `adevv comprobar --help` que el ejecutable reconoce la validación de fichas. El actualizador del motor por sí solo no sustituye la CLI que instaló pip o uv. Las CLI antiguas pueden omitir reglas al reanudar una sincronización aplazada.
 
 Al ejecutar `adevv instalar`:
 1. Comprueba si existe una versión publicada superior en el origen y la actualiza automáticamente.
 2. Sincroniza las skills, agentes y workflows en las carpetas globales confirmadas de cada arnés detectado (`~/.claude`, `~/.codex`, `~/.gemini/config`).
-3. Registra huellas SHA-256 de los archivos instalados para proteger tus archivos ajenos o editados a mano.
+3. Instala las [reglas de desarrollo por ficha](adevv/reglas_globales.md) en las instrucciones globales de cada arnés. También las sincroniza al actualizar Adevv.
+4. Registra huellas SHA-256 de los archivos instalados y del bloque de reglas para proteger tus instrucciones personales.
+
+### Reglas para los chats directos
+
+Una instalación por usuario basta para los proyectos que tienen `task_config.yaml` en la raíz. Adevv no añade archivos a cada repositorio. Al abrir una sesión nueva, la regla pide al agente leer la skill correspondiente aunque la petición esté en lenguaje natural. Si pides «registra este bug y corrígelo», el agente debe usar `bug-add`, pasar a `bug-fix` y ejecutar `adevv comprobar <ID>` antes de editar. En `main` puede registrar la ficha y debe detener el desarrollo. Las excepciones requieren autorización expresa. Estas instrucciones guían al agente y no cambian los permisos de escritura del sistema operativo.
+
+| Arnés | Archivo global predeterminado |
+|---|---|
+| [Codex](https://developers.openai.com/codex/guides/agents-md/) | `~/.codex/AGENTS.md` o `AGENTS.override.md` si ya contiene instrucciones |
+| [Claude Code](https://code.claude.com/docs/en/memory) | `~/.claude/CLAUDE.md` |
+| [Antigravity](https://antigravity.google/docs/rules/) | `~/.gemini/GEMINI.md` |
+
+Con perfiles personalizados se usa `CODEX_HOME`, `CLAUDE_HOME` (o `CLAUDE_CONFIG_DIR`) o `AGY_HOME` como carpeta del archivo. Escribe tus preferencias fuera del bloque delimitado por `<!-- adevv:inicio -->` y `<!-- adevv:fin -->`. Si el bloque está editado, incompleto o duplicado, `adevv instalar` indica el archivo en conflicto y lo conserva incluso con `--forzar`. Guarda lo que quieras mantener fuera del bloque, retira solo el bloque conflictivo y repite la instalación.
+
+En la versión 1.5.3 los commits locales se hacen sin pedir aprobación tras validar la rama y la ficha. Enviar cambios al remoto con `git push`, abrir o cerrar una versión y publicarla requieren autorización expresa.
+
+### Actualizaciones y sincronización pendiente
 
 Las actualizaciones, también `adevv actualizar X.Y.Z`, se instalan aunque haya bucles en marcha. Cada versión ocupa su propia carpeta y las versiones existentes se conservan sin sobrescribir. Los motores desde v0.5 toman la versión activa al terminar su paso actual; el gateway la toma entre vueltas de polling. Desde v1.0.0 solo recargan si el destino es de v0.5.0 o posterior y acepta sus opciones; si no (por ejemplo, al volver atrás a una versión anterior), siguen con su versión, conservan su PID y avisan una vez en su log y por Telegram de que hace falta reiniciarlos. Los motores anteriores requieren reinicio manual, según el aviso de actualización; al volver atrás a una versión anterior a v0.5.0, los de v0.5.0 a v0.6.1 se detienen al terminar su paso.
 
-Las copias globales de skills y agentes esperan mientras haya bucles, incluso con `adevv instalar --forzar`. La primera orden fuera de pasos y sin bucles reintenta la sincronización. Esta espera no impide instalar ni recargar los motores; reinicia las sesiones abiertas de los arneses cuando las copias estén sincronizadas.
+Mientras haya bucles activos, Adevv aplaza la sincronización de reglas, skills y agentes, incluso con `adevv instalar --forzar`. El motor puede instalarse y recargarse durante la espera. Una vez detenidos los bucles, `adevv --version` fuera de un paso reintenta la sincronización si detecta algún arnés desfasado. Un conflicto en otra skill puede impedir ese reintento. Reinicia las sesiones cuando las copias estén sincronizadas.
 
-Para comprobar el estado y las versiones sincronizadas en cualquier momento:
-```bash
-adevv --version
-```
+### Cómo comprobar la vuelta a 1.5.2
+
+Tras ejecutar `adevv actualizar 1.5.2`, el motor puede mostrar la versión 1.5.2 mientras el agente sigue haciendo commits sin pedir aprobación. La CLI 1.5.3 solo retira los bloques globales que coinciden con la huella guardada para cada perfil. Si varios perfiles del mismo arnés comparten `ADEVV_HOME`, la skill `commit` de 1.5.3 puede seguir en conflicto incluso después de retirar el bloque y ejecutar `adevv instalar` en cada perfil.
+
+Detén todos los bucles y repite estos pasos **en cada perfil** antes de reanudar los chats.
+
+1. Ejecuta `adevv --version`. Comprueba la versión del motor y el estado de cada arnés.
+2. Si ves conflictos o copias pendientes de sincronizar, ejecuta `adevv instalar` **sin `--forzar`** para aplicar los cambios seguros. Revisa los archivos que sigan en conflicto y conserva tus cambios personales al resolverlos.
+3. Comprueba que el archivo de instrucciones globales ya no contiene el bloque entre `<!-- adevv:inicio -->` y `<!-- adevv:fin -->`. Abre la copia de `skills/commit/SKILL.md` del perfil y verifica que vuelve a pedir aprobación antes de hacer un commit local.
 
 ---
 
@@ -100,10 +125,7 @@ El bucle avanza desde los requisitos y el plan hasta la revisión de cada versi�
 
 ## 🛠️ Integración en proyectos consumer
 
-1. **Instalar Adevv**:
-   ```bash
-   pip install --user git+https://github.com/nereodata/nereoskills.git@v0.1.0
-   ```
+1. **Instalar Adevv** siguiendo la [instalación global](#-instalación-y-sincronización-global) de este documento.
 2. **Sincronizar arneses**:
    ```bash
    adevv instalar

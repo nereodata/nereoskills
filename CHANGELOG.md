@@ -2,6 +2,15 @@
 
 Todos los cambios relevantes de este proyecto se documentan en este archivo.
 
+## [1.5.3] - 2026-12-26
+
+### Corregido
+
+- **B-ADV-0071**. La instalación y la actualización incorporan instrucciones globales para Codex, Claude Code y Antigravity. En proyectos con `task_config.yaml`, el agente debe usar la skill correspondiente y comprobar la rama y la ficha antes de desarrollar. Se conservan las preferencias personales.
+- Los commits locales validados se hacen sin pedir confirmación. El envío al remoto requiere autorización expresa.
+- **T-ADV-0073**. El README explica [cómo comprobar la vuelta a 1.5.2](README.md#cómo-comprobar-la-vuelta-a-152) cuando un conflicto deja activas instrucciones de la 1.5.3.
+- Si vienes de una versión anterior, actualiza también la CLI con pip o uv y repite `adevv instalar` cuando no haya bucles activos. Consulta la guía de instalación del README.
+
 ## [1.5.2] - 2026-12-26
 
 ### Corregido

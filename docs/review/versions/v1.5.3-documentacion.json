@@ -1,0 +1,11 @@
+{
+  "version": "v1.5.3",
+  "base": "f5e1950261527c38cbe17c65fe9b445c0a28c710",
+  "huella": "1d055f36517defdbe659791d0dc022e9a0019f294e964d35adaf8463b3d8dda4",
+  "alcance": "Contrasté el parche de v1.5.3 con las instrucciones de instalación y actualización de la CLI y del motor, las reglas de los chats directos y la protección de las preferencias personales en Codex, Claude Code y Antigravity. El README ya explica cuándo se reintenta la sincronización y cómo verificar por perfil la retirada del bloque global y la recuperación de la aprobación del commit al volver a 1.5.2. La guía de orquestación sigue indicando correctamente quién confirma los cambios en el bucle y con --agente. También comprobé que el README distingue el commit local validado del envío al remoto, que requiere autorización expresa.",
+  "revisados": [
+    "README.md",
+    "docs/orquestacion.md"
+  ],
+  "correcciones": []
+}
