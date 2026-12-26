@@ -288,16 +288,17 @@ def motivo_informe(path, *, iid=None):
     return "informe sin veredicto formal"
 
 
-def archivar_informe(root: Path, informe: Path, anterior: bytes | None) -> list[Path]:
-    """Conserva la ronda anterior sin mezclarla con el dictamen que lee el selector."""
-    if anterior is None:
+def archivar_informe(root: Path, informe: Path, contenido: bytes | None, *, avance=False) -> list[Path]:
+    """Conserva una ronda anterior o de avance al margen del dictamen que lee el selector."""
+    if contenido is None:
         return []
     fecha = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-    copia = informe.parent / "historial" / f"{informe.stem}-{fecha}.md"
+    sufijo = "avance-" if avance else ""
+    copia = informe.parent / "historial" / f"{informe.stem}-{sufijo}{fecha}.md"
     entrega.comprobar_ruta(root, copia)
     copia.parent.mkdir(parents=True, exist_ok=True)
     with copia.open("xb") as archivo:
-        archivo.write(anterior)
+        archivo.write(contenido)
     return [copia]
 
 

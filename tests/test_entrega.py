@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from adevv import entrega
+from adevv import entrega, revisiones
 from tests.test_orquestar import motor
 
 
@@ -73,6 +73,54 @@ class EntregaTests(unittest.TestCase):
         informe = self.root / f"docs/review/code_reviews/{self.iid}-code-review.md"
         self.assertIn("N/A", informe.read_text(encoding="utf-8"))
         self.assertEqual(motor.estado(self.root)[1], "revisar-version")
+        self.assertEqual(revisiones.pendientes_cierre(self.root, "v1.3.11"), [])
+
+    def comprobar_revision_pendiente(self):
+        self.assertEqual(motor.estado(self.root)[1:3], ("revisar-tarea", self.iid))
+        (pendiente,) = revisiones.pendientes_cierre(self.root, "v1.3.11")
+        self.assertIn(self.iid, pendiente)
+        self.assertIn("revisar-tarea", pendiente)
+
+    def test_aprobacion_de_avance_se_conserva_sin_aprobar_la_entrega_posterior(self):
+        motor.intervencion._actualizar_estado_ficha(self.ficha, "in_progress")
+        huella_avance = motor.huella_producto(self.root)
+
+        def implementar(*args, **kwargs):
+            (self.root / "orchestration.json").write_text("{}\n", encoding="utf-8")
+            return self.terminar()
+
+        with (
+            patch.dict(os.environ, ORQUESTAR_ID="", ORQUESTAR_PASO="manual"),
+            patch.object(motor, "_invocar_con_reservas", return_value=(0, {}, "**Veredicto:** APROBADO")) as invocar,
+        ):
+            self.assertEqual(motor.agente(self.root, "hades", self.iid), 0)
+            invocar.side_effect = implementar
+            self.assertEqual(motor.agente(self.root, "artemisa", self.iid), 0)
+
+        self.comprobar_revision_pendiente()
+        (avance,) = (self.root / "docs/review/code_reviews/historial").glob("*-avance-*.md")
+        texto = avance.read_text(encoding="utf-8")
+        for dato in ("APROBADO", f"Ficha: {self.iid}", "Fecha:", f"Producto revisado: {huella_avance}"):
+            self.assertIn(dato, texto)
+
+    def test_retomar_con_un_manual_no_exime_el_trabajo_previo(self):
+        motor.intervencion._actualizar_estado_ficha(self.ficha, "in_progress")
+        (self.root / "adevv").mkdir()
+        (self.root / "adevv/revisiones.py").write_text("parcial = True\n", encoding="utf-8")
+        self.git("add", ".")
+        self.git("commit", "-qm", "avance")
+        self.assertEqual(self.ejecutar(self.terminar), 0)
+        self.comprobar_revision_pendiente()
+
+    def test_la_entrega_no_puede_eximirse_cambiando_las_rutas_criticas(self):
+        def editar(root, *args, **kwargs):
+            (root / "adevv").mkdir()
+            (root / "adevv/revisiones.py").write_text("cambio = True\n", encoding="utf-8")
+            (root / "orchestration.json").write_text('{"execution": {"critical_paths": ["src/"]}}', encoding="utf-8")
+            return self.terminar()
+
+        self.assertEqual(self.ejecutar(editar), 0)
+        self.comprobar_revision_pendiente()
 
     def test_entrega_individual_separa_implementacion_y_dictamen_sin_rastrear_historial(self):
         informe = self.root / f"docs/review/code_reviews/{self.iid}-code-review.md"

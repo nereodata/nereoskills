@@ -1274,7 +1274,7 @@ def _conservar_pendiente(ruta, anterior):
     _restaurar_informe(ruta, anterior)
 
 
-def _dictamen_individual(root, iid, ficha, informe, anterior, salida):
+def _dictamen_individual(root, iid, ficha, informe, anterior, salida, *, completada_al_inicio):
     """Admite solo el informe nuevo de Hades o su respuesta formal de esta invocación."""
     actual = informe.read_bytes() if informe.is_file() else None
     if actual == anterior:
@@ -1284,7 +1284,16 @@ def _dictamen_individual(root, iid, ficha, informe, anterior, salida):
         informe.write_text(salida.strip() + "\n", encoding="utf-8")
     try:
         if informe.is_file():
-            veredicto, _ = sellar_informe(root, informe, iid, anterior, ronda=frontmatter(ficha).get("suite_ronda"))
+            datos = frontmatter(ficha)
+            avance = not completada_al_inicio or datos.get("status") != "completed"
+            veredicto, _ = sellar_informe(
+                root, informe, iid, None if avance else anterior, ronda=datos.get("suite_ronda")
+            )
+            if veredicto and avance:
+                (copia,) = archivar_informe(root, informe, informe.read_bytes(), avance=True)
+                _restaurar_informe(informe, anterior)
+                print(f"[orquestar] {iid}: revisión de avance guardada en {copia}. Falta revisar la entrega.")
+                return ""
             if veredicto:
                 return veredicto
     except (OSError, ValueError, entrega.EntregaError):
@@ -1323,6 +1332,7 @@ def agente(root: Path, rol: str, prompt: str, reintentos_arnes=None) -> int:
     mandato = construir_prompt_agente(root, rol, prompt)
     ficha = fichero_de(root, iid) if iid and not vkey(iid) else None
     informe = root / f"docs/review/code_reviews/{iid}-code-review.md" if ficha else None
+    completada_al_inicio = rol == "hades" and frontmatter(ficha).get("status") == "completed"
     if ficha and rol == "artemisa":
         mandato += "\nDeja la implementación verificada y la revisión independiente pendiente. No edites dictámenes."
     veredicto = None
@@ -1347,7 +1357,9 @@ def agente(root: Path, rol: str, prompt: str, reintentos_arnes=None) -> int:
                 if codigo or m.get("sin_cuota"):
                     _restaurar_informe(ruta, anterior)
                 else:
-                    veredicto = _dictamen_individual(root, iid, ficha, ruta, anterior, salida)
+                    veredicto = _dictamen_individual(
+                        root, iid, ficha, ruta, anterior, salida, completada_al_inicio=completada_al_inicio
+                    )
             elif (ruta.read_bytes() if ruta.is_file() else None) != anterior:
                 _conservar_pendiente(ruta, anterior)
                 print(f"[orquestar] {iid}: {rol} no puede sustituir {ruta.name}. Revisa la edición apartada.")
@@ -1764,17 +1776,19 @@ def _ejecutar_revision_directa(
     return "SIN_PROGRESO", m
 
 
-def _exencion_revision(root, ficha, fm, cambios):
-    """Solo el motor conoce el delta completo de una entrega iniciada en limpio."""
+def _exencion_revision(root, ficha, fm, cambios, criticas_iniciales):
+    """Solo eximir entregas completas bajo las mismas reglas de principio a fin."""
     iid = fm["id"]
     informe = root / f"docs/review/code_reviews/{iid}-code-review.md"
     rutas = cambios.keys() - {ficha.relative_to(root).as_posix()}
     if (
-        fm["status"] != "completed"
+        criticas_iniciales is None
+        or fm["status"] != "completed"
         or fm.get("suite_huella_fallo")
         or not rutas
         or informe.exists()
         or informe.relative_to(root).as_posix() in cambios
+        or criticas_iniciales != contexto_ejecucion.superficies_criticas(root)
         or contexto_ejecucion.toca_superficie_critica(root, rutas)
         or intervencion.respuestas_para(root, iid)
     ):
@@ -1795,8 +1809,12 @@ def _ejecutar_paso(root, rol, paso, arg, rama, prompt, docs, reintentos_arnes=No
     ref = entrega.iniciar(root, rama, semilla=semilla) if (root / ".git").exists() else None
     ficha = fichero_de(root, arg) if paso in ("task-dev", "bug-fix") else None
     protegidas = (*backlog_dirs(root), root / "docs/review") if paso in perfiles.DESARROLLO else ()
+    criticas_iniciales = None
     if ficha:
         entrega.comprobar_ruta(root, ficha)
+        # Al retomar trabajo, el árbol limpio solo acredita los cambios del último paso.
+        if frontmatter(ficha).get("status") == "planned":
+            criticas_iniciales = contexto_ejecucion.superficies_criticas(root)
     elif paso in ("task-dev", "bug-fix"):
         raise entrega.EntregaError(f"No se encontró la ficha {arg}")
     resumen = (
@@ -1859,7 +1877,8 @@ def _ejecutar_paso(root, rol, paso, arg, rama, prompt, docs, reintentos_arnes=No
             paso, "docs"
         )
         mensaje = f"{tipo}(orquestar): " + (f"[{arg}] - " if arg else "") + asunto
-        exencion = _exencion_revision(root, ficha, fm, cambios) if ficha else None
+        if ficha:
+            exencion = _exencion_revision(root, ficha, fm, cambios, criticas_iniciales)
         if exencion:
             permitidas = {root / ruta for ruta in cambios if not (root / ruta).is_relative_to(root / "docs/review")}
             sha = entrega.confirmar(

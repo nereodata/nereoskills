@@ -9,7 +9,7 @@ depende_de: []
 origen: "Decisión de Iván del 25 de diciembre de 2026: reconstrucción simplificada desde 1.4.0"
 created_at: 2026-12-25
 updated_at: 2026-12-26
-status: in_progress
+status: completed
 ---
 
 # T-ADV-0068 · Revisión obligatoria y diagnóstico bajo demanda
@@ -30,3 +30,9 @@ Artemisa separó la implementación de la aprobación para que una invocación i
 Con `adevv orquestar --verificar` pasaron Ruff (formato y lint), la limpieza de instrucciones y la suite. Se comprobaron el flujo ordinario, la entrega individual, la autoaprobación descartada como dictamen, el rechazo, la corrección, la aprobación, el historial y un cambio administrativo sin nueva revisión. Los agentes y servicios externos se simularon.
 
 En Windows y Python 3.12, dos ejecuciones consecutivas dieron 15,16 s para 214 pruebas en la etiqueta `v1.4.0` y 18,19 s para 240 en esta rama. Ambas omitieron dos casos exclusivos de POSIX. Los tiempos locales variaron entre ejecuciones (otra pasada de esta rama tardó 28,91 s). Sobre la misma copia, ambos selectores eligieron esta ficha antes de cerrarla. La mediana de 11 consultas a `estado()` tras calentamiento fue de 149,17 ms en 1.4.0 y 189,86 ms en esta rama.
+
+## Correcciones tras la revisión · 2026-12-26
+
+Artemisa corrigió los tres hallazgos. El motor archiva las revisiones de avance por separado y reserva la exención para entregas iniciadas en `planned` que mantienen las mismas rutas críticas. Las tres regresiones reprodujeron el salto a `revisar-version` y ahora comprueban que se selecciona `revisar-tarea` y se bloquea el cierre. Se mantienen la exención documental y la aprobación tras una anotación administrativa.
+
+Con `adevv orquestar --verificar` pasaron 241 pruebas en 15,41 s, con otras dos omitidas por requerir POSIX. Pasaron también la limpieza de instrucciones, el lint global y el formato de los archivos modificados. El formato global señala 18 archivos ajenos a la tarea.
