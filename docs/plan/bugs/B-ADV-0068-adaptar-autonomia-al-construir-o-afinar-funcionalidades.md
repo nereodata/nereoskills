@@ -5,7 +5,7 @@ type: bug
 weight: 100
 dificultad: media
 version: "v1.5.1"
-status: planned
+status: completed
 created_at: 2026-12-26
 depende_de: []
 updated_at: 2026-12-26
@@ -26,3 +26,8 @@ Ejemplo ilustrativo: mejorar un tutorial existente implica guiar por los control
 
 ## Alcance y validación
 Ajustar únicamente las instrucciones pertinentes de Artemisa y Hades. No introducir clasificación rígida de tareas, nuevos controles, arquitectura ni burocracia. Verificar los prompts y las pruebas pertinentes.
+
+## Resolución
+Artemisa corrigió la pauta de autonomía uniforme y la omisión del alcance en la revisión de Hades. Cada funcionalidad se trata según lo que se pide crear o ajustar. Los cambios necesarios de comportamiento o requisitos se comunican con `--avisar`. Hades valora la proporcionalidad y lo que debía conservarse.
+
+La comprobación de los prompts generados para `task-dev`, `bug-fix` y `review-code` falló antes y pasó después. Pasaron las seis pruebas de construcción, empaquetado y limpieza, el lint y el formato de los agentes. Ruff señaló diferencias de formato previas en `test_instructions_cleanliness.py` y `test_package_and_instructions.py`, sin cambios en esta ficha.
