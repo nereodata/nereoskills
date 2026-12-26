@@ -1,8 +1,8 @@
 {
   "version": "v1.5.1",
   "base": "e2baf2bb35e42e81541bd2386f57e42721f56a48",
-  "huella": "581f552d7f2768a211bca0e633e6586ade27772b087c50d3d6acad8ba0df60b3",
-  "alcance": "Contrasté el README y la guía de orquestación, incluido su diagrama, con el parche y las pruebas de v1.5.1. Comprobé los controles de carpeta, rama, versión e inventario, los avisos y aprobaciones por CLI y Telegram y el reintento de respuestas sin reabrir fichas cerradas. La documentación explica cuándo se revisa una entrega individual, cuándo procede la exención N/A y cómo se conservan los dictámenes. La guía indica que una nueva implementación tras la aprobación exige otra ficha y que tanto /release como /cerrar requieren un dictamen de arquitectura válido que cubra la última reparación de la suite.",
+  "huella": "d43e3fba2e7f3667bd906cb8fb743b0fbe09ccb7bec9236efb90c7872b448f4e",
+  "alcance": "Revisión limitada al impacto de cd9b403..b3461db sobre los extractos aportados y el dictamen documental anterior. H-10 restablece el cumplimiento de las rutas críticas configuradas. H-11 preserva la distinción documentada entre las exenciones individuales y la revisión de arquitectura exigida para publicar. Ambos cambios mantienen las instrucciones de uso vigentes sin requerir modificaciones.",
   "revisados": [
     "README.md",
     "docs/orquestacion.md"
