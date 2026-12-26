@@ -8,7 +8,7 @@ version: "v1.5.3"
 created_at: 2026-12-26
 updated_at: 2026-12-26
 depende_de: []
-status: completed
+status: in_progress
 ---
 
 # B-ADV-0071 · Aplicar las reglas de Adevv al iniciar un chat directo
@@ -49,3 +49,7 @@ Hades rechazó la entrega. Ver docs/review/code_reviews/B-ADV-0071-code-review.m
 Codex separó las huellas en los registros `sync/reglas-<arnés>.json` para que una CLI anterior que reescribe el inventario de archivos no las pierda. El README usa el paquete 1.5.3 y explica la actualización del ejecutable con pip o uv. Una CLI ya instalada de una versión anterior no adquiere comandos nuevos al cambiar el puntero del motor. Por eso la migración requiere actualizar también el ejecutable y completar la sincronización con él.
 
 Se reprodujo la pérdida de huellas y se añadió cobertura de la reanudación con registros antiguos. En entornos temporales se instalaron los paquetes construidos desde v1.5.2 y desde la candidata 1.5.3. Se probó la activación de la candidata por la CLI anterior, inmediata y aplazada, con catálogo y detección de bucles simulados. Al completar la migración con el ejecutable nuevo se verificaron los tres archivos y sus huellas, la actualización de la plantilla y `adevv comprobar B-DEM-0001` en la rama del proyecto de prueba. Pasaron 265 pruebas, con 2 omitidas por requerir POSIX, y las comprobaciones de Ruff.
+
+**Adevv** · estado `in_progress`.
+
+Hades rechazó la entrega. Ver docs/review/code_reviews/B-ADV-0071-code-review.md.
