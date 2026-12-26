@@ -2787,6 +2787,10 @@ def bucle(
                 print(f"[orquestar] PARAR: {msg}", flush=True)
                 avisar(root, "error", msg)
                 return 1
+    except intervencion.RegistroError as exc:
+        print(f"[orquestar] PARAR: {exc}", flush=True)
+        avisar(root, "bloqueo", str(exc))
+        return 1
     except (entrega.EntregaError, altas_backlog.AltaError) as exc:
         msg = f"Entrega detenida. {exc}. Revisa git status antes de reanudar."
         print(f"[orquestar] PARAR: {msg}", flush=True)
@@ -2811,6 +2815,14 @@ def bucle(
 
 
 def main(argv: list[str] | None = None) -> int:
+    try:
+        return _main(argv)
+    except intervencion.RegistroError as error:
+        print(f"[orquestar] {error}", file=sys.stderr)
+        return 1
+
+
+def _main(argv):
     ap = argparse.ArgumentParser(description="Orquestador ligero de Adevv.")
     ap.add_argument("--root", type=Path, default=Path.cwd(), help="raíz del proyecto")
     ap.add_argument("--docs", default="docs/requirements", help="directorio de documentos de requisitos")

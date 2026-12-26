@@ -59,7 +59,9 @@ adevv orquestar --aprobacion v1.4 "cerrar y publicar"
 
 Cada solicitud aparece en la salida local y en `adevv orquestar --preguntas` mientras siga pendiente. El agente la traslada al chat de origen. Si usas Telegram, el motor también envía la solicitud a los usuarios configurados. Si filtras eventos en `telegram.eventos`, incluye `aviso` para información y `bloqueo` para solicitudes. El motor reenvía los mensajes de agentes aislados al terminar su invocación.
 
-Responde una vez en el chat de origen, con `adevv orquestar --responder Q-0001 sí` o con `/responder Q-0001 sí` en Telegram. También puedes responder `no`. La primera decisión se conserva. Si el usuario ya decidió expresamente en el chat, el agente puede registrar esa decisión al hacer la consulta con `--decision sí` o `--decision no`.
+Responde una vez en el chat de origen, con `adevv orquestar --responder Q-0001 sí` o con `/responder Q-0001 sí` en Telegram. También puedes responder `no`. Cada Q-ID conserva su primera decisión. Si el usuario ya decidió expresamente en el chat, el agente puede registrar esa decisión al hacer la consulta con `--decision sí` o `--decision no`.
+
+Si una ficha pasa de v1.4 a v1.5 y vuelve a v1.4, moverla de nuevo a v1.5 requiere otra aprobación. Si falla la lectura de `orquestar_preguntas.json`, la operación queda detenida. Recupera el acceso al registro original y consulta `--preguntas` antes de responder.
 
 Solo el código 0 de `--aprobacion` autoriza la acción indicada. La consulta no edita la ficha ni ejecuta la operación. Tras aprobar una apertura, relanza el bucle. Ante una denegación, añade `--renovar` únicamente si el usuario vuelve a plantear esa excepción. Para cerrar y publicar desde Telegram, `/cerrar v1.4 confirmo` registra la decisión y ejecuta el cierre sujeto a las comprobaciones habituales.
 

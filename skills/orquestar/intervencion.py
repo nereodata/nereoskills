@@ -13,6 +13,10 @@ from adevv.store import write_json_atomic
 ARCHIVO = "orquestar_preguntas.json"
 
 
+class RegistroError(ValueError):
+    """No se puede determinar qué operación corresponde a cada pregunta."""
+
+
 def _item_id(fila: dict) -> str:
     """Obtiene el ID de ítem con retrocompatibilidad para esquemas previos (`tarea_id`)."""
     return fila.get("item_id") or fila.get("tarea_id") or ""
@@ -20,13 +24,28 @@ def _item_id(fila: dict) -> str:
 
 def _cargar(root: Path) -> list[dict]:
     p = Path(root) / ARCHIVO
-    if not p.is_file():
-        return []
     try:
         datos = json.loads(p.read_text(encoding="utf-8"))
-        return datos if isinstance(datos, list) else []
-    except (OSError, json.JSONDecodeError):
+    except FileNotFoundError:
         return []
+    except (OSError, ValueError) as error:
+        raise RegistroError(f"No se pudo leer {ARCHIVO}. {error}") from error
+    if not isinstance(datos, list):
+        raise RegistroError(f"Se esperaba una lista de preguntas en {ARCHIVO}.")
+    ids = set()
+    for numero, fila in enumerate(datos, 1):
+        if (
+            not isinstance(fila, dict)
+            or not all(isinstance(s, str) and s.strip() for s in (fila.get("id"), _item_id(fila), fila.get("pregunta")))
+            or fila["id"] in ids
+            or fila.get("estado") not in ("pendiente", "respondida")
+            or (fila["estado"] == "pendiente" and fila.get("respuesta"))
+            or ("accion" in fila and not isinstance(fila["accion"], str))
+            or (fila.get("accion") and fila["estado"] == "respondida" and fila.get("respuesta") not in ("sí", "no"))
+        ):
+            raise RegistroError(f"Pregunta inválida o repetida en {ARCHIVO}, entrada {numero}.")
+        ids.add(fila["id"])
+    return datos
 
 
 def _guardar(root: Path, filas: list[dict]) -> None:
@@ -75,6 +94,8 @@ def _actualizar_estado_ficha(
 
 
 def _nueva(filas, iid, pregunta, **datos):
+    if not iid.strip() or not pregunta.strip():
+        raise RegistroError("Indica el identificador y la pregunta antes de registrarla.")
     num = max((int(re.sub(r"\D", "", f.get("id", "0")) or 0) for f in filas), default=0) + 1
     fila = {
         "id": f"Q-{num:04d}",
@@ -98,7 +119,20 @@ def _contestar(fila, respuesta, usuario):
 
 
 def _buscar_aprobacion(filas, iid, accion):
-    return next((f for f in reversed(filas) if _item_id(f) == iid and f.get("accion") == accion), None)
+    for fila in reversed(filas):
+        if _item_id(fila) != iid:
+            continue
+        anterior = fila.get("accion", "")
+        if anterior == accion:
+            return fila
+        # Otra reasignación aprobada termina el traslado anterior de esta ficha.
+        if (
+            accion.casefold().startswith("reasignar ")
+            and anterior.casefold().startswith("reasignar ")
+            and fila.get("respuesta") == "sí"
+        ):
+            break
+    return None
 
 
 def aprobacion(root, iid, accion, decision=None, usuario="cli", *, renovar=False):
@@ -109,7 +143,9 @@ def aprobacion(root, iid, accion, decision=None, usuario="cli", *, renovar=False
     with bloqueo(root):
         filas = _cargar(root)
         fila = _buscar_aprobacion(filas, iid, accion)
-        if renovar and fila and fila.get("respuesta") == "no":
+        if fila and (
+            (renovar and fila.get("respuesta") == "no") or (decision == "no" and fila.get("respuesta") == "sí")
+        ):
             fila = None
         if fila and (not decision or fila.get("estado") == "respondida"):
             return fila, False

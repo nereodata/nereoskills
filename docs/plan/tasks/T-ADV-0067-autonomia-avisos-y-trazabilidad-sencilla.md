@@ -9,7 +9,7 @@ depende_de: []
 origen: "Decisión de Iván del 25 de diciembre de 2026: reconstrucción simplificada desde 1.4.0"
 created_at: 2026-12-25
 updated_at: 2026-12-26
-status: in_progress
+status: completed
 ---
 
 # T-ADV-0067 · Autonomía, avisos y trazabilidad sencilla
@@ -28,3 +28,9 @@ Mantener la autonomía técnica sin perder las decisiones de producto ni convert
 Artemisa añadió a la ficha el cambio, motivo y responsable para conservar el contexto sin fiscalizar el historial. Separó los avisos informativos de las aprobaciones y reutilizó las preguntas del motor para que una decisión del chat de origen o Telegram baste. El bucle espera antes de abrir la rama y el cierre por Telegram respeta la misma decisión. Las instrucciones cubren la reasignación y las mejoras ajenas al objetivo.
 
 Con `adevv orquestar --verificar` pasaron la suite completa (234 pruebas descubiertas en 14,73 s, 2 omitidas por requerir POSIX), el formato y lint de Ruff y la limpieza de instrucciones. Se probaron un cambio ordinario, el aviso de un agente aislado, la falta de respuesta, la denegación, la aprobación y la respuesta duplicada. Telegram y la publicación se simularon. Para aislar los repositorios de prueba, la suite descarta las variables de ficha y paso heredadas del motor.
+
+## Correcciones tras la revisión de Hades · 2026-12-26
+
+Artemisa corrigió los tres hallazgos del [dictamen](../../review/code_reviews/T-ADV-0067-code-review.md). Tras aprobar la vuelta de una ficha, una nueva ida requiere otro Q-ID. Si el registro es ilegible o inválido, el motor conserva el archivo y detiene la operación para evitar que una respuesta autorice otra solicitud. En Telegram, `/lanzar` muestra la misma previsión y el mismo Q-ID que `/estado`.
+
+Las cuatro pruebas de regresión fallaron antes de la corrección y pasaron después. Con `adevv orquestar --verificar` pasaron la suite completa (238 pruebas descubiertas en 14,11 s, 2 omitidas por requerir POSIX), el formato y lint de Ruff y la limpieza de instrucciones. Las pruebas usaron repositorios temporales y Telegram simulado.
