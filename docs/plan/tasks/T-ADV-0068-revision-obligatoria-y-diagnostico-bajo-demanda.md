@@ -5,11 +5,11 @@ type: tools
 weight: 120
 dificultad: media
 version: "v1.5.1"
-status: completed
 depende_de: []
 origen: "Decisión de Iván del 25 de diciembre de 2026: reconstrucción simplificada desde 1.4.0"
 created_at: 2026-12-25
 updated_at: 2026-12-26
+status: in_progress
 ---
 
 # T-ADV-0068 · Revisión obligatoria y diagnóstico bajo demanda
