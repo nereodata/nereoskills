@@ -303,6 +303,26 @@ class EntregaTests(unittest.TestCase):
         self.assertEqual(self.ficha.read_bytes(), antes)
         self.assertEqual(motor.intervencion.pendiente_para(self.root, self.iid)["id"], qid)
 
+    def test_pregunta_y_respuesta_conservan_el_archivo_original(self):
+        original = self.ficha.stat()
+        qid = motor.intervencion.solicitar(self.root, motor, self.iid, "¿Continuar?")
+        self.assertTrue(os.path.samestat(original, self.ficha.stat()), "Preguntar sustituyó la ficha")
+        ok, mensaje = motor.intervencion.responder(self.root, motor, qid, "Sí")
+        self.assertTrue(ok, mensaje)
+        self.assertTrue(os.path.samestat(original, self.ficha.stat()), "Responder sustituyó la ficha")
+
+    def test_pregunta_restaura_la_misma_ficha_si_falla_el_registro(self):
+        original = self.ficha.stat()
+        antes = self.ficha.read_bytes()
+        with patch.object(motor.intervencion, "_guardar", side_effect=OSError("registro no disponible")):
+            with self.assertRaisesRegex(OSError, "registro no disponible"):
+                motor.intervencion.solicitar(self.root, motor, self.iid, "¿Continuar?")
+        self.assertTrue(os.path.samestat(original, self.ficha.stat()))
+        self.assertEqual(self.ficha.read_bytes(), antes)
+        self.assertIsNone(motor.intervencion.pendiente_para(self.root, self.iid))
+        motor.intervencion.solicitar(self.root, motor, self.iid, "¿Continuar?")
+        self.assertEqual(self.ficha.read_text(encoding="utf-8").count("Pregunta pendiente"), 1)
+
     def test_respuesta_con_bom_reactiva_la_ficha_en_el_selector(self):
         qid = motor.intervencion.solicitar(self.root, motor, self.iid, "¿Continuar?")
         self.ficha.write_bytes(b"\xef\xbb\xbf" + self.ficha.read_bytes())
@@ -320,10 +340,17 @@ class EntregaTests(unittest.TestCase):
         qid = motor.intervencion.solicitar(self.root, motor, self.iid, "¿Continuar?")
         preguntas = self.root / motor.intervencion.ARCHIVO
         antes = preguntas.read_bytes(), self.ficha.read_bytes()
+
+        def escritura_parcial(ficha, *args, **kwargs):
+            ficha.write_bytes(b"---\n")
+            raise OSError("sin espacio")
+
         for operacion, fallo in (
-            ("_actualizar_estado_ficha", OSError("sin espacio")),
+            ("_actualizar_estado_ficha", escritura_parcial),
             ("_actualizar_estado_ficha", None),
+            ("load_yaml", None),
             ("_guardar", OSError("registro no disponible")),
+            ("_guardar", ValueError("registro inválido")),
         ):
             with (
                 self.subTest(operacion=operacion, fallo=fallo),
