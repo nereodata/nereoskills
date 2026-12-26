@@ -1,8 +1,8 @@
 {
   "version": "v1.5.1",
   "base": "e2baf2bb35e42e81541bd2386f57e42721f56a48",
-  "huella": "d43e3fba2e7f3667bd906cb8fb743b0fbe09ccb7bec9236efb90c7872b448f4e",
-  "alcance": "Revisión limitada al impacto de cd9b403..b3461db sobre los extractos aportados y el dictamen documental anterior. H-10 restablece el cumplimiento de las rutas críticas configuradas. H-11 preserva la distinción documentada entre las exenciones individuales y la revisión de arquitectura exigida para publicar. Ambos cambios mantienen las instrucciones de uso vigentes sin requerir modificaciones.",
+  "huella": "48e8b616e18b9d238c362977c147bdec51b0bb7104389aa62ae08282fdb54414",
+  "alcance": "Revisión limitada al impacto de cd9b403..b3461db sobre los extractos aportados y el dictamen documental anterior. H-10 restablece el cumplimiento de las rutas críticas configuradas. H-11 preserva la distinción documentada entre las exenciones individuales y la revisión de arquitectura exigida para publicar. Ambos cambios mantienen las instrucciones de uso vigentes sin requerir modificaciones. Comprobación administrativa de cierre por Laia: el commit 9b36155 solo fecha la sección 1.5.1 y resume cambios ya aprobados en CHANGELOG.md; las guías y el código revisados no han cambiado.",
   "revisados": [
     "README.md",
     "docs/orquestacion.md"
