@@ -4,6 +4,7 @@ from contextlib import nullcontext
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -811,6 +812,43 @@ class OrquestadorLigeroTests(unittest.TestCase):
         self.assertFalse(motor.pide_humano("**Veredicto:** RECHAZADO\n- 🔴 (para: desarrollador): Falla test.\n"))
         self.assertFalse(motor.pide_humano("para: desarrollador|especificador|humano\n"))
         self.assertFalse(motor.pide_humano("```\npara: humano\n```\n"))
+
+    def test_aviso_del_agente_aislado_se_comunica_sin_interrumpir_ni_crear_preguntas(self):
+        iid = "T-DEM-0001"
+        ficha = self.tarea(iid, "in_progress")
+        antes = ficha.read_bytes()
+
+        def simular(cmd, root, harness, **kwargs):
+            with patch.dict(os.environ, kwargs["env"]):
+                self.assertEqual(motor.main(["--root", str(root), "--avisar", iid, "Uso UTC", "Evita ambigüedad"]), 0)
+                enviar.assert_not_called()
+            return 0, {}, "Hecho"
+
+        with (
+            patch.dict(os.environ, ORQUESTAR_PASO=""),
+            patch.object(motor, "buscar_ejecutable", return_value="codex"),
+            patch.object(motor, "lanzar", side_effect=simular),
+            patch.object(motor, "credenciales", return_value=("token-falso", ["123"])),
+            patch.object(motor, "enviar", return_value=False) as enviar,
+        ):
+            codigo, datos, _ = motor._invocar_con_reservas(self.root, "artemisa", "task-dev", iid, "Resuelve")
+        self.assertEqual(codigo, 0)
+        self.assertNotIn("intervencion", datos)
+        enviar.assert_called_once()
+        for fragmento in ("Aviso informativo", iid, "Uso UTC", "Evita ambigüedad"):
+            self.assertIn(fragmento, enviar.call_args.args[2])
+        self.assertEqual(antes, ficha.read_bytes())
+        self.assertFalse((self.root / motor.intervencion.ARCHIVO).exists())
+
+    def test_cambio_ordinario_conserva_el_registro_anterior_y_no_pide_permiso(self):
+        ficha = self.tarea("T-DEM-0001")
+        for estado, motivo in (("in_progress", "Se retoma el trabajo"), ("completed", "Validación en verde")):
+            motor.intervencion._actualizar_estado_ficha(ficha, estado, nota=motivo, responsable="Artemisa")
+        texto = ficha.read_text(encoding="utf-8")
+        for fragmento in ("Artemisa", "in_progress", "Se retoma el trabajo", "completed", "Validación en verde"):
+            self.assertIn(fragmento, texto)
+        self.assertEqual(motor.frontmatter(ficha)["status"], "completed")
+        self.assertFalse((self.root / motor.intervencion.ARCHIVO).exists())
 
     def test_preguntas_y_respuestas_humanas(self):
         ficha = self.tarea("T-DEM-0001", "in_progress")

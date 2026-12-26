@@ -4,6 +4,10 @@ Todos los cambios relevantes de este proyecto se documentan en este archivo.
 
 ## [Sin publicar]
 
+### Añadido
+
+- **T-ADV-0067**. Las fichas conservan el motivo y responsable de los cambios. Los avisos informativos permiten continuar y las excepciones requieren una única decisión desde el chat de origen o Telegram.
+
 ### Corregido
 
 - **T-ADV-0066**. El bucle y las órdenes individuales comprueban la carpeta principal, la rama y la versión de la ficha. El cierre detecta inventarios incompletos y pendientes de versiones anteriores.

@@ -423,7 +423,7 @@ def responder(root, usuario, texto, autorizados):
     elif comando in ("/responder", "/reply", "/answer", "/desbloquear", "/unblock"):
         resp = motor.responder_pregunta(root, usuario, argumento, autorizados)
     elif comando == "/cerrar":
-        resp = motor.cargar_cierre_version().cerrar(root, argumento, motor)
+        resp = motor.cargar_cierre_version().cerrar(root, argumento, motor, usuario)
     elif comando in ("/agentes", "/agents"):
         resp = motor.informe_agentes(root)
     elif comando in ("/parar", "/stop"):

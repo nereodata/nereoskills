@@ -26,7 +26,7 @@ def resumen(root, version):
         filas = re.findall(patron, texto, re.MULTILINE | re.IGNORECASE)
         categorias.append(nombre + ":\n" + ("\n".join(filas)[:850] or "Sin entradas en la revisión."))
     avisos = _avisos_fichas(root, version)
-    return "\n".join(categorias) + f"{avisos}\nPara cerrar: /cerrar {version} confirmo\n/estado · /lanzar"
+    return "\n".join(categorias) + avisos
 
 
 def _avisos_fichas(root, version):
@@ -140,7 +140,7 @@ def publicar(root, rama, tag, cfg):
         raise RuntimeError(f"{tag} publicada; falta completar el cierre local: {error}") from error
 
 
-def cerrar(root, argumento, motor):
+def cerrar(root, argumento, motor, usuario="telegram"):
     """Atiende una orden ya autorizada y diferencia publicación y relanzamiento."""
     partes = argumento.split()
     if not partes or len(partes) > 2 or (len(partes) == 2 and partes[1] != "confirmo"):
@@ -149,9 +149,16 @@ def cerrar(root, argumento, motor):
     if not re.fullmatch(r"v\d+\.\d+(?:\.\d+)?", version):
         return "Uso: /cerrar vX.Y [confirmo]"
     if len(partes) == 1:
-        return resumen(root, version)
+        decision, _ = motor.intervencion.aprobacion(root, version, "cerrar y publicar")
+        mensaje = motor.intervencion.resultado(decision)
+        if decision.get("respuesta") != "no":
+            mensaje += f"\nPara ejecutar el cierre y publicar usa /cerrar {version} confirmo"
+        return f"{mensaje}\n{resumen(root, version)}\n/estado · /lanzar"
     try:
         rama, tag, cfg = validar(root, version, motor)
+        decision, _ = motor.intervencion.aprobacion(root, tag, "cerrar y publicar", "sí", usuario)
+        if decision.get("respuesta") != "sí":
+            return motor.intervencion.resultado(decision)
         publicar(root, rama, tag, cfg)
     except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as error:
         return f"No se completó el cierre: {error}"

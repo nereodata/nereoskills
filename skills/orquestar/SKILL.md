@@ -13,6 +13,13 @@ description: Lleva un producto de la idea a su última tarea sin parar. Invocada
 - **Consultar métricas y costes:** `adevv orquestar --metricas [ultima|todas|vX.Y]`
 - **Preguntas humanas pendientes:** `adevv orquestar --preguntas` y `adevv orquestar --responder <Q-ID> "<respuesta>"`
 
+## Decisiones y avisos
+- Anota en la ficha el cambio, motivo y responsable. Decide los detalles técnicos y administrativos sin pedir permiso. Cuando una decisión sea delicada, dudosa, modifique requisitos o añada algo no pedido dentro del objetivo, explícala en el chat de origen y usa `adevv orquestar --avisar <ID> "<cambio>" "<motivo>"`. Continúa sin esperar respuesta. Propón aparte las mejoras ajenas al objetivo.
+- Solo las excepciones requieren aprobación. Usa `adevv orquestar --aprobacion <versión> abrir`, `adevv orquestar --aprobacion <versión> "cerrar y publicar"` o `adevv orquestar --aprobacion <ID> "reasignar de <origen> a <destino>"` según el alcance concreto. Si el usuario ya decidió explícitamente en el chat de origen, añade `--decision sí` o `--decision no`. Nunca decidas en su nombre.
+- El motor solicita la apertura antes de invocar `start-version`. Al lanzar o consultar el bucle, comprueba `--estado` y `--preguntas`. Comunica la solicitud con su Q-ID en el chat de origen si está disponible. El motor la envía también a Telegram si está configurado. Registra la respuesta del chat con `--responder <Q-ID> sí` o `no`. También sirve `/responder <Q-ID> sí` o `no` en Telegram. Basta una respuesta.
+- Repite la misma consulta `--aprobacion`. Solo el código 0 permite esa operación. Ante silencio o denegación déjala en espera y conserva el resto del trabajo. Usa `--renovar` tras una denegación solo si el usuario reabre la cuestión. Si el bucle se detuvo al pedir apertura, relánzalo al recibir aprobación.
+- Los agentes se turnan en la única carpeta principal y rama activa. Deja en espera cualquier petición de trabajo paralelo.
+
 ## Supervisión y recuperación
 El bucle y `--agente` revisan el progreso cada 15 minutos. El supervisor compara el contenido del producto y del informe de revisión con los estados anteriores y reconoce operaciones nuevas del arnés. Los latidos, los identificadores y las repeticiones por sí solos no acreditan avance. Cada diagnóstico y su decisión quedan registrados en `orquestar_metricas.jsonl`.
 

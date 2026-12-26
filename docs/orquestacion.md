@@ -39,6 +39,30 @@ Los agentes se turnan en la raíz del proyecto. La rama `release/` o `hotfix/` d
 
 Los comandos devuelven un código distinto de cero ante un bloqueo. Si falta una ficha del índice o del último commit, o Git la oculta, revisa la ruta indicada y recupera la copia completa antes de reanudar. Conserva los cambios y la asignación de los pendientes hasta que se decida qué hacer con ellos. El flujo ordinario no recorre otros worktrees ni busca fichas en el historial.
 
+### Avisos y aprobaciones
+
+Registra en la ficha el cambio, su motivo y responsable. Por ejemplo, «Artemisa ajustó la prioridad para resolver primero la dependencia». Los cambios operativos siguen su curso.
+
+Si una decisión dentro del objetivo es delicada, dudosa, cambia requisitos o añade algo no pedido, explícala en el chat y envía un aviso. El agente continúa sin esperar respuesta. Las mejoras ajenas al objetivo quedan como propuestas.
+
+```sh
+adevv orquestar --avisar T-DEM-0007 "Guardo las fechas en UTC" "Evita ambigüedades al cambiar de hora"
+```
+
+El bucle solicita permiso antes de abrir una versión desde `main`. Para otras excepciones, el agente solicita o consulta la decisión con la misma orden y el mismo texto de acción.
+
+```sh
+adevv orquestar --aprobacion v1.4 abrir
+adevv orquestar --aprobacion T-DEM-0007 "reasignar de v1.4 a v1.5"
+adevv orquestar --aprobacion v1.4 "cerrar y publicar"
+```
+
+Cada solicitud aparece en la salida local y en `adevv orquestar --preguntas` mientras siga pendiente. El agente la traslada al chat de origen. Si usas Telegram, el motor también envía la solicitud a los usuarios configurados. Si filtras eventos en `telegram.eventos`, incluye `aviso` para información y `bloqueo` para solicitudes. El motor reenvía los mensajes de agentes aislados al terminar su invocación.
+
+Responde una vez en el chat de origen, con `adevv orquestar --responder Q-0001 sí` o con `/responder Q-0001 sí` en Telegram. También puedes responder `no`. La primera decisión se conserva. Si el usuario ya decidió expresamente en el chat, el agente puede registrar esa decisión al hacer la consulta con `--decision sí` o `--decision no`.
+
+Solo el código 0 de `--aprobacion` autoriza la acción indicada. La consulta no edita la ficha ni ejecuta la operación. Tras aprobar una apertura, relanza el bucle. Ante una denegación, añade `--renovar` únicamente si el usuario vuelve a plantear esa excepción. Para cerrar y publicar desde Telegram, `/cerrar v1.4 confirmo` registra la decisión y ejecuta el cierre sujeto a las comprobaciones habituales.
+
 ### Perfiles estrictos por ficha
 
 Consulta los modelos y esfuerzos efectivos de desarrollo y revisión con `adevv orquestar --perfil-ficha ID`. La consulta no invoca agentes. En un perfil por rol, `perfil.estricto: true` vale para todos los roles fijados en esa ficha. Si un perfil estricto no está disponible, Adevv no cambia a una reserva ni escala el perfil. Las métricas separan `perfil_solicitado` del arnés, modelo y esfuerzo con que se lanzó cada intento.
@@ -72,7 +96,9 @@ flowchart TD
   req --> pp["platform-plan"]
   pp --> rp["revisar-plataforma (Hades directo)"]
   rp --> wp["work-plan"]
-  wp --> sv["start-version vX.Y"]
+  wp --> permiso{"¿Apertura aprobada?"}
+  permiso -- sí --> sv["start-version vX.Y"]
+  permiso -- no --> pausa["Esperar decisión antes de abrir"]
   sv --> sel{"¿elegibles en vX.Y?"}
   sel -- sí --> td["task-dev / bug-fix (Artemisa)"]
   td --> crit{"¿superficie crítica?"}

@@ -740,7 +740,8 @@ def construir_prompt_paso(root: Path, paso: str, arg: str | None) -> str:
     args_str = f' con "{arg}"' if arg else ""
     cuerpo = (
         f'Ejecuta en modo orquestado el paso "{paso}"{args_str}. '
-        'No hagas preguntas salvo bloqueo real externo (`adevv orquestar --preguntar <ID> "<pregunta>"`). '
+        "Usa --preguntar solo ante un bloqueo externo real. Comunica decisiones delicadas con --avisar. "
+        "Deja las excepciones sin ejecutar hasta que el usuario las apruebe. "
         'Verifica con `adevv orquestar --verificar "<comando de pruebas>"` y, si necesitas invocar a Hades manualmente, usa `adevv orquestar --agente hades`.'
     )
     aviso_fuente = (
@@ -1017,6 +1018,8 @@ def _invocar_con_reservas(
             base_cmd = [exe] + [(mandato if tok == "{prompt}" else tok) for tok in plantilla_actual[1:]]
             cmd = con_modelo(base_cmd, harness, cand)
             entrada = None if "{prompt}" in plantilla_actual[1:] else mandato
+            metricas_paso = root / METRICAS
+            inicio = metricas_paso.stat().st_size if metricas_paso.exists() else 0
             try:
                 return lanzar(
                     cmd,
@@ -1033,6 +1036,9 @@ def _invocar_con_reservas(
                 )
             except OSError as exc:
                 return 1, {"sin_arranque": True}, f"Fallo de arranque: {exc}"
+            finally:
+                if not os.environ.get("ORQUESTAR_PASO"):
+                    _comunicar_avisos(root, inicio)
 
         codigo, m, salida = invocar_hilo(sesion)
         if sesiones is not None and sesion and codigo and supervision.sesion_perdida(salida):
@@ -1460,7 +1466,13 @@ def _registrar_correcciones_documentales(revision, correcciones):
                             cabecera,
                             flags=re.M,
                         )
-                        texto = cabecera + separador + cuerpo.rstrip() + "\n\n" + detalle
+                        texto = (
+                            cabecera
+                            + separador
+                            + cuerpo.rstrip()
+                            + "\n\nAdevv reabre la corrección por revisión documental.\n\n"
+                            + detalle
+                        )
                         altas.actualizar(
                             alta.ficha, alta.id, texto, f"docs(plan): [{alta.id}] reabrir corrección documental"
                         )
@@ -1743,7 +1755,9 @@ def _ejecutar_paso(root, rol, paso, arg, rama, prompt, docs, reintentos_arnes=No
             if ficha:
                 entrega.comprobar_ruta(root, ficha)
                 if frontmatter(ficha).get("status") == "completed":
-                    intervencion._actualizar_estado_ficha(ficha, "in_progress")
+                    intervencion._actualizar_estado_ficha(
+                        ficha, "in_progress", nota="El agente se detuvo sin completar la entrega."
+                    )
             return codigo, m, salida
         if codigo or m.get("sin_cuota"):
             raise entrega.EntregaError(f"El arnés falló con cambios pendientes (código {codigo}). {salida[-300:]}")
@@ -1777,7 +1791,9 @@ def _ejecutar_paso(root, rol, paso, arg, rama, prompt, docs, reintentos_arnes=No
         ):
             entrega.comprobar_ruta(root, ficha)
             if frontmatter(ficha).get("status") == "completed":
-                intervencion._actualizar_estado_ficha(ficha, "in_progress")
+                intervencion._actualizar_estado_ficha(
+                    ficha, "in_progress", nota="Falló la validación o confirmación de la entrega."
+                )
         raise
     return codigo, m, salida
 
@@ -1838,6 +1854,46 @@ def avisar(root: Path, evento: str, mensaje: str) -> None:
     if tok and ids:
         for uid in ids:
             enviar(tok, uid, firmar(f"[{Path(root).name}] {mensaje}"))
+
+
+def _comunicar(root, evento, mensaje):
+    print(f"[orquestar] {mensaje}", flush=True)
+    try:
+        if os.environ.get("ORQUESTAR_PASO"):
+            # El agente aislado no tiene red. El motor reenvía el aviso al terminar la invocación.
+            registrar(root, {"tipo": "aviso", "fecha": ahora(), "evento": evento, "mensaje": mensaje})
+        else:
+            avisar(root, evento, mensaje)
+    except (OSError, ValueError) as error:
+        print(f"[orquestar] Aviso disponible solo en la salida local. {error}", flush=True)
+
+
+def _comunicar_avisos(root, inicio):
+    try:
+        with (root / METRICAS).open("rb") as archivo:
+            archivo.seek(inicio)
+            for _, fila, _ in registro_metricas.analizar(archivo.read()):
+                if (
+                    fila
+                    and fila.get("tipo") == "aviso"
+                    and fila.get("evento") in ("aviso", "bloqueo")
+                    and isinstance(fila.get("mensaje"), str)
+                ):
+                    _comunicar(root, fila["evento"], fila["mensaje"])
+    except FileNotFoundError:
+        pass
+    except OSError as error:
+        print(f"[orquestar] No se pudieron comunicar los avisos. {error}", flush=True)
+
+
+def pedir_aprobacion(root, iid, accion, decision=None, *, renovar=False):
+    fila, nueva = intervencion.aprobacion(root, iid, accion, decision, renovar=renovar)
+    mensaje = intervencion.resultado(fila)
+    if nueva:
+        _comunicar(root, "bloqueo", mensaje)
+    else:
+        print(f"[orquestar] {mensaje}", flush=True)
+    return fila.get("respuesta") == "sí"
 
 
 def _candado_buzon(root):
@@ -1975,6 +2031,15 @@ def leer_espera(root: Path) -> tuple[datetime | None, str]:
         return None, ""
 
 
+def _estado_visible(root, docs):
+    paso = estado(root, docs)
+    if paso[:2] == ("PASO", "start-version"):
+        motivo = intervencion.estado_apertura(root, paso[2])
+        if motivo:
+            return ("PARAR", motivo)
+    return paso
+
+
 def parte(root: Path, docs: str = "docs/requirements") -> str:
     """Resumen breve para CLI y Telegram (/estado)."""
     root = Path(root)
@@ -1989,7 +2054,7 @@ def parte(root: Path, docs: str = "docs/requirements") -> str:
         marcha = f"caído (pid {huerfano} terminó inesperadamente)"
     else:
         marcha = "parado"
-    e = estado(root, docs)
+    e = _estado_visible(root, docs)
     lineas = [f"*{root.name}* · bucle {marcha}", f"*Fase:* {e[0]} " + " ".join(str(x) for x in e[1:3] if x)]
     if e[0] == "PASO" and e[1] == "revisar-tarea":
         diag = diagnostico_revision(root, e[2], fichero_de(root, e[2]), backlog_dirs(root))
@@ -2292,7 +2357,8 @@ def _persistir_fallo_suite(root, altas, version, comando, codigo, huella, salida
         f"\n\n{inicio}\n## Último fallo de suite\n\nComando:\n\n{comando_md}\n\n"
         f"Código: {codigo}. Huella del producto: `{huella}`.\n\n{detalle}\n\n{fin}\n"
     )
-    contenido = "\n".join(lineas) + separador + cuerpo.rstrip() + evidencia
+    registro = f"\n\nAdevv · estado `{campos['status']}`, dificultad `{dificultad}` por fallo de la suite de cierre (código {codigo})."
+    contenido = "\n".join(lineas) + separador + cuerpo.rstrip() + registro + evidencia
     if ficha is None:
         alta = altas.nueva("bug", contenido)
     else:
@@ -2506,6 +2572,8 @@ def bucle(
 
             paso = est[1]
             arg = est[2] if len(est) > 2 else None
+            if paso == "start-version" and not pedir_aprobacion(root, arg, "abrir"):
+                return 1
             rama = est[3] if len(est) > 3 else git("branch", "--show-current", cwd=root)
             ciclo = None
             if arg and paso in ("task-dev", "bug-fix", "revisar-tarea"):
@@ -2577,7 +2645,11 @@ def bucle(
                                 return 1
                             contexto_ejecucion.guardar_ciclo(root, ciclo, git("rev-parse", "HEAD", cwd=root))
                             continue
-                        intervencion._actualizar_estado_ficha(ficha, "in_progress")
+                        intervencion._actualizar_estado_ficha(
+                            ficha,
+                            "in_progress",
+                            nota=f"Hades rechazó la entrega. Ver {rev_path.relative_to(root).as_posix()}.",
+                        )
                     if (root / ".git").exists() and ficha:
                         subprocess.run(
                             ["git", "add", str(ficha.relative_to(root))], cwd=root, env=_git_env(), check=False
@@ -2762,6 +2834,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--prompt", help="texto del prompt para --agente")
     ap.add_argument("--prompt-file", type=Path, help="fichero con el prompt para --agente")
     ap.add_argument("--preguntas", action="store_true", help="lista preguntas humanas pendientes")
+    ap.add_argument("--avisar", nargs=3, metavar=("ID", "CAMBIO", "MOTIVO"), help="informa sin bloquear el trabajo")
+    ap.add_argument("--aprobacion", nargs=2, metavar=("ID", "ACCION"), help="solicita o consulta una excepción")
+    ap.add_argument(
+        "--decision", choices=("sí", "si", "no"), help="decisión explícita ya recibida en el chat de origen"
+    )
+    ap.add_argument("--renovar", action="store_true", help="abre una nueva solicitud tras una denegación")
     ap.add_argument("--preguntar", nargs=2, metavar=("ID", "PREGUNTA"), help="registra bloqueo con pregunta humana")
     ap.add_argument("--responder", nargs=2, metavar=("Q_ID", "RESPUESTA"), help="responde una pregunta humana")
     ap.add_argument("--test", help="comando de suite completa al cerrar versión")
@@ -2777,12 +2855,14 @@ def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     root = a.root.resolve()
+    if (a.decision or a.renovar) and not a.aprobacion:
+        ap.error("--decision y --renovar requieren --aprobacion")
 
     if a.estado:
         huerfano = pid_huerfano(root)
         if huerfano:
             print(f"[orquestar] AVISO: bucle caído (pid {huerfano} terminó inesperadamente).")
-        est = estado(root, a.docs)
+        est = _estado_visible(root, a.docs)
         print(f"[orquestar] {est[0]}: " + " ".join(str(x) for x in est[1:] if x))
         return 0
     if a.parar:
@@ -2819,6 +2899,19 @@ def main(argv: list[str] | None = None) -> int:
     if a.preguntas:
         print(intervencion.consulta(root))
         return 0
+    if a.avisar:
+        iid, cambio, motivo = (s.strip() for s in a.avisar)
+        if not (iid and cambio and motivo):
+            ap.error("--avisar requiere ID, cambio y motivo")
+        _comunicar(root, "aviso", f"Aviso informativo · {iid} · {cambio}. Motivo: {motivo}")
+        return 0
+    if a.aprobacion:
+        iid, accion = (s.strip() for s in a.aprobacion)
+        if not iid or not accion:
+            ap.error("--aprobacion requiere ID y acción")
+        excluir(root)
+        decision = "sí" if a.decision == "si" else a.decision
+        return 0 if pedir_aprobacion(root, iid, accion, decision, renovar=a.renovar) else 1
     if a.preguntar:
         qid = intervencion.solicitar(
             root, _proxy_motor(), a.preguntar[0], a.preguntar[1], git("branch", "--show-current", cwd=root)

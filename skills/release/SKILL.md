@@ -9,6 +9,8 @@ Formaliza el cierre de una versión del proyecto y su etiquetado.
 
 Ejecuta el cierre en la carpeta principal del repositorio.
 
+Antes de cerrar y publicar ejecuta `adevv orquestar --aprobacion vX.Y.Z "cerrar y publicar"`. Añade `--decision sí` solo si el usuario ya autorizó expresamente ambas acciones para esa versión. Si falta la decisión, comunica la solicitud en el chat de origen y sigue /orquestar. Una respuesta en ese chat o Telegram es suficiente. Espera al código 0 de la consulta y comprueba si el cierre ya se ejecutó por Telegram. Si el mandato solo cubre un cierre local, limita la acción y su solicitud a ese alcance y omite la publicación.
+
 ## 📋 Pasos de la Skill
 
 ### 1. Pre-Release (Validación)
@@ -21,11 +23,11 @@ Ejecuta el cierre en la carpeta principal del repositorio.
 - **CI Preflight**: Ejecutar comandos en `task_config.yaml::release.preflight`.
 
 ### 2. Ejecución del Bump
-- Confirmar versión con el usuario.
+- Comprobar que la versión coincide con la aprobada.
 - Crear commit `chore(release): vX.Y.Z` con los archivos actualizados.
 - Cerrar la tarea de release en el backlog.
 
-### 3. Merge y Etiquetado (Requiere confirmación)
+### 3. Merge y etiquetado de la publicación aprobada
 - Desde la rama `release/vX.Y` o `hotfix/vX.Y.Z`, usar la misma implementación que `/cerrar`:
   ```bash
   python -c "from pathlib import Path; from adevv.release_tools import publicar_version; publicar_version(Path.cwd(), 'vX.Y.Z')"

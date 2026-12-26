@@ -76,6 +76,47 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(self.backlog(), antes)
         self.assertFalse((self.root / motor.BUZON).exists())
 
+    def test_decision_compartida_por_chat_y_telegram_solo_para_la_excepcion_solicitada(self):
+        iid = "T-ADV-0002"
+        args = ["--root", str(self.root), "--aprobacion", iid, "reasignar de v0.1 a v0.2"]
+        ficha = motor.fichero_de(self.root, iid)
+        anterior = ficha.read_bytes()
+        with patch.dict(os.environ, ORQUESTAR_PASO=""), patch.object(motor, "avisar") as aviso:
+            self.assertEqual(motor.main(args), 1)
+            self.assertEqual(motor.main(args), 1)
+            aviso.assert_called_once()
+            self.assertIn("Q-0001", aviso.call_args.args[2])
+            self.assertIsNone(self.responder("/responder Q-0001 sí", "99999"))
+            self.assertIn("reasignar", self.responder("/preguntas"))
+            self.assertIn("aprobada", self.responder("/responder Q-0001 Sí"))
+            self.assertEqual(motor.main(args), 0)
+            self.assertIn("aprobada", motor.responder_pregunta(self.root, "cli", "Q-0001 no"))
+            self.assertEqual(motor.main([*args[:-1], "reasignar de v0.1 a v0.3"]), 1)
+        self.assertIn("Q-0002", self.responder("/preguntas"))
+        self.assertIsNone(motor.intervencion.pendiente_para(self.root, iid))
+        self.assertEqual(ficha.read_bytes(), anterior)
+
+    def test_confirmacion_de_cierre_comparte_la_aprobacion_del_chat(self):
+        cierre = motor.cargar_cierre_version()
+        with (
+            patch.object(motor, "cargar_cierre_version", return_value=cierre),
+            patch.object(cierre, "validar", return_value=("release/v0.1", "v0.1.0", {})),
+            patch.object(cierre, "publicar") as publicar,
+            patch.object(cierre, "_avisos_fichas", return_value=""),
+            patch.object(motor, "backlog", return_value=[]),
+        ):
+            self.assertIn("Q-0001", self.responder("/cerrar v0.1"))
+            self.assertIn("cerrar y publicar", motor.intervencion.consulta(self.root))
+            publicar.assert_not_called()
+            self.assertIn("denegada", motor.responder_pregunta(self.root, "cli", "Q-0001 no"))
+            self.assertIn("denegada", self.responder("/cerrar v0.1 confirmo"))
+            publicar.assert_not_called()
+            motor.intervencion.aprobacion(self.root, "v0.1", "cerrar y publicar", renovar=True)
+            self.assertIn("publicada", self.responder("/cerrar v0.1 confirmo"))
+            publicar.assert_called_once()
+        self.assertNotIn("Q-0002", self.responder("/preguntas"))
+        self.assertIn("aprobada", motor.responder_pregunta(self.root, "cli", "Q-0002 no"))
+
     def test_task_without_loop_is_registered_now_without_version(self):
         respuesta = self.responder("/tarea Exportar informe")
         rama, commit = self.git("branch", "--show-current").strip(), self.git("rev-parse", "HEAD").strip()

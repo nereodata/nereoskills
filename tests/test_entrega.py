@@ -262,8 +262,31 @@ class EntregaTests(unittest.TestCase):
         self.assertEqual(self.git("rev-parse", "HEAD"), referencia)
         self.assertFalse((self.root / "docs/review/versions/v1.3.11-arquitectura.md").exists())
 
+    def test_apertura_espera_decision_explicita_y_respeta_denegacion(self):
+        self.git("branch", "-m", "main")
+        with (
+            patch.dict(os.environ, ORQUESTAR_PASO=""),
+            patch.object(motor, "_invocar_con_reservas") as invocar,
+            patch.object(motor, "avisar") as aviso,
+        ):
+            self.assertEqual(motor.bucle(self.root, espera_max=0), 1)
+            self.assertIn("Q-0001", motor.parte(self.root))
+            self.assertIn("pendiente", motor.responder_pregunta(self.root, "cli", "Q-0001 tal vez"))
+            self.assertEqual(motor.bucle(self.root, espera_max=0), 1)
+            self.assertIn("denegada", motor.responder_pregunta(self.root, "123", "Q-0001 no"))
+            self.assertIn("denegada", motor.responder_pregunta(self.root, "cli", "Q-0001 sí"))
+            self.assertEqual(motor.bucle(self.root, espera_max=0), 1)
+        invocar.assert_not_called()
+        aviso.assert_called_once()
+        self.assertIn("abrir", aviso.call_args.args[2])
+        self.assertEqual(self.git("branch", "--show-current"), "main")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+
     def test_apertura_con_version_alineada_no_necesita_ediciones(self):
         self.git("branch", "-m", "main")
+        self.assertEqual(
+            motor.main(["--root", str(self.root), "--aprobacion", "v1.3.11", "abrir", "--decision", "sí"]), 0
+        )
         with (
             patch.object(
                 motor, "_invocar_con_reservas", side_effect=[(124, {}, "timeout"), (0, {}, "Manifiestos alineados")]

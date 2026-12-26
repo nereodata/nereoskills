@@ -24,6 +24,7 @@ Esta skill formaliza la apertura de un nuevo bloque funcional (release), creando
 - Validar que el formato es `vX.Y` (sin patch, el patch siempre arranca en `.0`).
 - Validar que la versión target es superior a la actual.
 - Ejecutar `adevv comprobar --abrir vX.Y` desde `main`. Si falla, detener la apertura y comunicar el motivo. Conservar los pendientes de versiones anteriores hasta que se resuelvan o se decida expresamente su destino.
+- Antes de abrir, ejecuta `adevv orquestar --aprobacion vX.Y abrir`. Si el usuario pidió explícitamente esa apertura, añade `--decision sí`. En otro caso muestra la solicitud en el chat de origen y acepta una sola respuesta por ese chat o Telegram según /orquestar. Continúa únicamente cuando la consulta devuelva 0. En modo orquestado ya lo comprueba el motor.
 
 ### 3. Creación de la Rama
 - Crear la rama: `git checkout -b release/vX.Y`.
