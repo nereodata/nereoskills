@@ -1,24 +1,21 @@
 **Veredicto:** RECHAZADO
-Producto revisado: 66233e40a685068a0e079966be0c96ac304063a6c6704fed6a7640a2d7750bfa
-Fecha: 2026-12-26T22:37:39.642340+01:00
+Producto revisado: b17eb8c5cfe4702abb2e1ed02e9c9a3a54bf1208d9cb003c37bcc4362688e8dd
+Fecha: 2026-12-26T22:46:41.462506+01:00
 Ficha: B-ADV-0071
-Commit revisado: 97424afa8846d8eee9a2785e1fae2c40efeb6607
+Commit revisado: f8a010e23d4922bee982b76b0346c1eea87c0f2f
 
-Revisé el diff de `97424af` frente a B-ADV-0071 y `PROJECT.md`. La regla distingue alta y desarrollo, exige validar la ficha al retomar el trabajo y reserva el envío al remoto a la autorización expresa. Las pruebas aportadas usan la CLI nueva incluso cuando simulan un registro anterior. Contrasté esa cobertura con las CLI de las etiquetas locales `v1.5.2` y `v0.1.0`, tres perfiles temporales y el árbol revisado como versión entrante. Simulé el catálogo de versiones y la presencia de bucles.
+Revisé el diff desde `6340f0a` frente a la ficha y `PROJECT.md`. La regla limita su aplicación a proyectos con `task_config.yaml`, separa alta y desarrollo y exige comprobar la ficha al retomar el trabajo. La corrección de `4dceaf7` resuelve los dos hallazgos previos en la ruta documentada de migración. Las huellas sobreviven a la reescritura del inventario antiguo y el README exige actualizar también el ejecutable y completar la instalación sin bucles.
 
 ## Hallazgos
 
-### 🟠 ALTA · La actualización desde v1.5.2 puede omitir la regla o perder su huella · para: desarrollador
+### 🟠 ALTA · Volver a 1.5.2 deja instrucciones contradictorias sobre la aprobación del commit · para: desarrollador
 
-En `adevv/updater.py:398-410` solo se carga el sincronizador entrante al activar la versión sin bucles. La resincronización posterior y `instalar` usan el módulo de la CLI instalada (`adevv/cli.py:134,193`). Reproduje ambos efectos con perfiles sincronizados inicialmente en v1.5.2.
+Con la CLI candidata, los árboles de `HEAD` y `v1.5.2` y tres perfiles temporales ejecuté `adevv instalar`, `adevv actualizar 1.5.2`, `adevv instalar` y `adevv --version`. Simulé el catálogo y la ausencia de bucles. Las cuatro órdenes terminaron con código 0. La segunda instalación indicó «sin cambios» y los tres destinos figuraban como sincronizados con 1.5.2.
 
-- Con un bucle activo, ejecuté `adevv actualizar 1.5.3`. Tras simular su cierre, `adevv --version` anunció los tres destinos sincronizados y `adevv instalar` indicó «sin cambios». Faltaban `AGENTS.md`, `CLAUDE.md` y `GEMINI.md` en los tres perfiles.
-- Sin bucle, `adevv instalar` creó los tres bloques durante la actualización automática. Al terminar la orden, la CLI anterior había reescrito los tres registros sin `reglas`. Al activar una versión de prueba con la plantilla modificada, los tres bloques intactos quedaron en conflicto porque faltaba la huella que comprueba `adevv/sync.py:255`.
+En los tres perfiles, la skill `commit` de 1.5.2 volvió a exigir aprobación, pero `AGENTS.md`, `CLAUDE.md` y `GEMINI.md` conservaron la orden de hacer el commit sin pedirla (`adevv/reglas_globales.md:11`). El agente puede así omitir la aprobación que exige la versión elegida. El sincronizador entrante de 1.5.2 desconoce el bloque (`adevv/updater.py:398-410`) y la CLI nueva lo ignora cuando la versión activa carece de plantilla (`adevv/sync.py:346-354`).
 
-La ruta de actualización debe conservar las huellas y completar la sincronización aplazada con un sincronizador compatible. Cubrir ambos recorridos desde la CLI anterior, comprobando los archivos y el registro al finalizar la orden completa.
+Al volver a una versión sin plantilla, retirar solo el bloque gestionado cuya huella coincida, conservar las instrucciones personales y señalar los conflictos si se editó el bloque. Cubrir la vuelta a 1.5.2 y comprobar el contenido y el estado de los tres destinos.
 
-### 🟠 ALTA · La instalación documentada deja al agente sin el comando obligatorio · para: desarrollador
+### 🟡 MEDIA · Dos perfiles del mismo arnés comparten la huella de la regla · destino: registrar
 
-Las órdenes de `README.md:14,17,120` instalan la CLI v0.1.0. Con esa CLI, `adevv instalar` activó la 1.5.3 y escribió las tres reglas, pero `adevv comprobar B-ADV-0071` terminó con código 2 e `invalid choice: 'comprobar'` antes de validar la ficha. Cambiar la versión activa del almacén deja el ejecutable de v0.1.0 en uso. Por tanto, `adevv/reglas_globales.md:5,9` obliga a detener incluso el desarrollo autorizado.
-
-La instalación documentada debe dejar disponible una CLI que reconozca `adevv comprobar <ID>`. Verificarlo desde el punto de entrada que recibe el usuario tras instalar, además de inspeccionar el texto de la regla.
+Con un mismo `ADEVV_HOME` instalé la misma plantilla en dos directorios `CODEX_HOME` distintos. Tras cambiar la plantilla de prueba, el primer perfil se actualizó y el segundo quedó `INCOMPLETO` por conflicto en `AGENTS.md`, aunque su bloque seguía intacto. El registro usa solo el arnés y el nombre del archivo (`adevv/sync.py:343-351,561-563`). Al sobrescribir la huella del primer perfil, se pierde la referencia que necesita el segundo. Conviene distinguir las rutas de los perfiles al consultar y guardar las huellas.
