@@ -111,12 +111,19 @@ flowchart TD
   wp --> permiso{"¿Apertura aprobada?"}
   permiso -- sí --> sv["start-version vX.Y"]
   permiso -- no --> pausa["Esperar decisión antes de abrir"]
-  sv --> sel{"¿elegibles en vX.Y?"}
-  sel -- sí --> td["task-dev / bug-fix (Artemisa)"]
-  td --> crit{"¿superficie crítica?"}
-  crit -- sí --> rt["revisar-tarea (Hades directo)"]
-  crit -- no --> sel
+  sv --> sel{"¿Hay alguna ficha completed<br/>sin dictamen válido ni exención<br/>N/A registrada por el motor?"}
+  reanudar(["Reanudar el bucle en vX.Y<br/>tras una entrega individual u otra pausa"]) --> sel
+  sel -- sí --> rt["revisar-tarea (Hades)"]
   rt --> sel
-  sel -- no --> rv["verificar suite + revisar-version (Hades directo)"]
-  rv --> hum["PARAR: versión vX.Y terminada (/release)"]
+  sel -- no --> elegible{"¿Hay fichas elegibles en vX.Y?"}
+  elegible -- sí --> td["task-dev / bug-fix (Artemisa)"]
+  td --> entrega["Artemisa marca completed<br/>El motor confirma la entrega local"]
+  entrega --> sel
+  elegible -- no --> bloqueo{"¿Quedan fichas bloqueadas<br/>o en espera?"}
+  bloqueo -- sí --> parar["PARAR por bloqueos"]
+  bloqueo -- no --> doc["revisar-documentacion (Hades)<br/>si falta un dictamen vigente sin correcciones"]
+  doc -- con correcciones --> altas["Crear fichas en vX.Y"]
+  altas --> sel
+  doc -- sin correcciones --> rv["Verificar la suite y ejecutar<br/>revisar-version (Hades)"]
+  rv -- aprobada --> hum["PARAR con vX.Y terminada (/release)"]
 ```
