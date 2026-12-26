@@ -1,8 +1,8 @@
 {
   "version": "v1.5.1",
   "base": "e2baf2bb35e42e81541bd2386f57e42721f56a48",
-  "huella": "f9033faa632787b57f3be8f207c7f964a3763ce360af5b00aafb1efc18595003",
-  "alcance": "Contrasté el README y la guía de orquestación con el parche de v1.5.1 y sus pruebas. Verifiqué los comandos de comprobación de carpeta, rama, versión e inventario, la diferencia entre avisos y aprobaciones y las respuestas por CLI o Telegram. El README explica que las preguntas y respuestas respetan las fichas cerradas y que se puede reutilizar el mismo Q-ID si falla la escritura. La guía y su diagrama reflejan la prioridad de las revisiones pendientes tras una entrega individual, las condiciones de exención N/A, la conservación de dictámenes y los bloqueos del cierre.",
+  "huella": "581f552d7f2768a211bca0e633e6586ade27772b087c50d3d6acad8ba0df60b3",
+  "alcance": "Contrasté el README y la guía de orquestación, incluido su diagrama, con el parche y las pruebas de v1.5.1. Comprobé los controles de carpeta, rama, versión e inventario, los avisos y aprobaciones por CLI y Telegram y el reintento de respuestas sin reabrir fichas cerradas. La documentación explica cuándo se revisa una entrega individual, cuándo procede la exención N/A y cómo se conservan los dictámenes. La guía indica que una nueva implementación tras la aprobación exige otra ficha y que tanto /release como /cerrar requieren un dictamen de arquitectura válido que cubra la última reparación de la suite.",
   "revisados": [
     "README.md",
     "docs/orquestacion.md"
