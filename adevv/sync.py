@@ -8,9 +8,11 @@ archivos ajenos o editados a mano.
 import hashlib
 import os
 import re
+import shutil
+import tempfile
 from enum import Enum
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
 from adevv import __version__, processes
 from adevv._build import is_symlink_or_junction
@@ -34,7 +36,7 @@ class EstadoDestino(str, Enum):
 def get_target_base(target: str) -> Path:
     """Retorna la carpeta base de un arnés respetando variables de entorno."""
     if target == "claude":
-        env_val = os.environ.get("CLAUDE_HOME")
+        env_val = os.environ.get("CLAUDE_HOME") or os.environ.get("CLAUDE_CONFIG_DIR")
         return Path(env_val).resolve() if env_val else (Path.home() / ".claude").resolve()
     elif target == "codex":
         env_val = os.environ.get("CODEX_HOME")
@@ -202,6 +204,79 @@ def recopilar_archivos_destino(destino_key: str, origen_dir: Path) -> Dict[str, 
     return archivos
 
 
+_INICIO = "<!-- adevv:inicio -->"
+_FIN = "<!-- adevv:fin -->"
+
+
+class _Regla(NamedTuple):
+    ruta: Path
+    anterior: bytes | None
+    contenido: bytes
+    huella: str
+
+
+def _ruta_regla(destino: str, base: Path) -> Path:
+    if destino == "claude":
+        return base / "CLAUDE.md"
+    if destino == "agy":
+        # La instalación estándar comparte GEMINI.md entre la CLI y el IDE.
+        carpeta = base if os.environ.get("AGY_HOME") else Path.home() / ".gemini"
+        return carpeta / "GEMINI.md"
+    preferente = base / "AGENTS.override.md"
+    if (_leer_personal(preferente) or b"").strip():
+        return preferente
+    return base / "AGENTS.md"
+
+
+def _leer_personal(ruta: Path) -> bytes | None:
+    if es_enlace(ruta) or (ruta.exists() and not ruta.is_file()):
+        raise ValueError("Archivo de instrucciones enlazado o no regular")
+    try:
+        return ruta.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def _preparar_regla(ruta: Path, plantilla: Path, registrada: str | None) -> _Regla:
+    """Conserva el contenido personal fuera del bloque, incluidos BOM y finales de línea."""
+    anterior = _leer_personal(ruta)
+    texto = (anterior or b"").decode("utf-8")
+    salto = "\r\n" if "\r\n" in texto else "\n"
+    regla = plantilla.read_text(encoding="utf-8").strip()
+    bloque = "\n".join((_INICIO, regla, _FIN))
+    huella = calcular_sha256(bloque.encode("utf-8"))
+    if _INICIO in texto or _FIN in texto:
+        if texto.count(_INICIO) != 1 or texto.count(_FIN) != 1 or texto.index(_INICIO) >= texto.index(_FIN):
+            raise ValueError("Marcadores de Adevv ambiguos")
+        inicio, fin = texto.index(_INICIO), texto.index(_FIN) + len(_FIN)
+        actual = texto[inicio:fin].replace("\r\n", "\n")
+        if actual == bloque:
+            return _Regla(ruta, anterior, anterior, huella)
+        if calcular_sha256(actual.encode("utf-8")) != registrada:
+            raise ValueError("Bloque de Adevv editado")
+        texto = texto[:inicio] + bloque.replace("\n", salto) + texto[fin:]
+    else:
+        separador = "" if not texto.lstrip("\ufeff") else salto if texto.endswith("\n") else salto * 2
+        texto += separador + bloque.replace("\n", salto) + salto
+    return _Regla(ruta, anterior, texto.encode("utf-8"), huella)
+
+
+def _escribir_regla(regla: _Regla) -> None:
+    """No truncar el archivo personal ni pisar una edición posterior a la planificación."""
+    ruta = regla.ruta
+    with tempfile.NamedTemporaryFile(dir=ruta.parent, delete=False) as archivo:
+        temporal = Path(archivo.name)
+    try:
+        temporal.write_bytes(regla.contenido)
+        if regla.anterior is not None:
+            shutil.copymode(ruta, temporal)
+        if _leer_personal(ruta) != regla.anterior:
+            raise ValueError("Las instrucciones cambiaron durante la sincronización")
+        temporal.replace(ruta)
+    finally:
+        temporal.unlink(missing_ok=True)
+
+
 def planificar_sincronizacion(
     destino_key: str,
     origen_dir: Path,
@@ -259,9 +334,24 @@ def planificar_sincronizacion(
     version_registrada = registro.get("version") if registro_valido else None
 
     contenido_fuente = recopilar_archivos_destino(destino_key, origen_dir)
+    conflictos: List[str] = []
+
+    # Las reglas comparten archivo con el usuario. Nunca se registran como archivos
+    # completos para que ni el borrado de obsoletos ni --forzar los sobrescriban.
+    reglas = registro.get("reglas") if registro_valido else None
+    reglas = dict(reglas) if isinstance(reglas, dict) else {}
+    regla = None
+    plantilla = origen_dir / "adevv/reglas_globales.md"
+    if plantilla.is_file():
+        ruta = base_dir / "AGENTS.override.md"
+        try:
+            ruta = _ruta_regla(destino_key, base_dir)
+            regla = _preparar_regla(ruta, plantilla, reglas.get(ruta.name))
+        except (OSError, ValueError):
+            conflictos.append(ruta.name)
+    actualizar_regla = regla and (regla.contenido != regla.anterior or reglas.get(regla.ruta.name) != regla.huella)
 
     acciones_escribir: Dict[str, Tuple[Path, bytes, str]] = {}
-    conflictos: List[str] = []
     adopciones: Dict[str, str] = {}
     rutas_ignoradas: List[str] = []
     archivos_sin_cambio: int = 0
@@ -328,7 +418,8 @@ def planificar_sincronizacion(
                             pass
 
     sin_cambios = (
-        len(acciones_escribir) == 0
+        not actualizar_regla
+        and len(acciones_escribir) == 0
         and len(acciones_borrar) == 0
         and len(conflictos) == 0
         and version_registrada == version
@@ -336,7 +427,7 @@ def planificar_sincronizacion(
 
     if conflictos:
         estado = EstadoDestino.INCOMPLETO
-    elif version_registrada != version or not registro_valido:
+    elif version_registrada != version or not registro_valido or actualizar_regla:
         estado = EstadoDestino.DESFASADO
     else:
         estado = EstadoDestino.SINCRONIZADO
@@ -354,6 +445,8 @@ def planificar_sincronizacion(
         "sin_cambios": sin_cambios,
         "archivos_sin_cambio": archivos_sin_cambio,
         "registro_anterior": archivos_registrados,
+        "regla": regla,
+        "reglas": reglas,
     }
 
 
@@ -457,11 +550,21 @@ def sincronizar_destinos(
                 pass
 
         conflictos = plan.get("conflictos", [])
+        regla = plan["regla"]
+        if regla:
+            try:
+                if regla.anterior != regla.contenido:
+                    _escribir_regla(regla)
+                    escritos += 1
+                plan["reglas"][regla.ruta.name] = regla.huella
+            except (OSError, ValueError):
+                conflictos.append(regla.ruta.name)
         estado_final = EstadoDestino.INCOMPLETO if conflictos else EstadoDestino.SINCRONIZADO
 
         nuevo_registro: Dict[str, Any] = {
             "version": version,
             "files": nuevo_registro_archivos,
+            "reglas": plan["reglas"],
         }
         set_sync_registry(destino_key, nuevo_registro)
 

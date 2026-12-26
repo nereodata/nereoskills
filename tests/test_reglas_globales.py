@@ -1,0 +1,170 @@
+"""B-ADV-0071. Ninguna prueba escribe en los perfiles reales."""
+
+import io
+import os
+from pathlib import Path
+import shutil
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from adevv import cli, store, sync, updater
+from tests import aislamiento_telegram  # noqa: F401
+
+
+class ReglasGlobalesTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.destinos = {
+            "codex": self.root / ".codex/AGENTS.md",
+            "claude": self.root / ".claude/CLAUDE.md",
+            "agy": self.root / ".gemini/GEMINI.md",
+        }
+        for ruta in self.destinos.values():
+            ruta.parent.mkdir()
+        (self.root / ".gemini/config").mkdir()
+        self.enterContext(patch.dict(os.environ, ADEVV_HOME=str(self.root / ".adevv")))
+        for key in ("CODEX_HOME", "CLAUDE_HOME", "CLAUDE_CONFIG_DIR", "AGY_HOME", "ORQUESTAR_PASO"):
+            os.environ.pop(key, None)
+        self.enterContext(patch.object(Path, "home", return_value=self.root))
+        self.bucles = self.enterContext(patch.object(sync.processes, "hay_bucles_en_marcha", return_value=[]))
+        self.origen = self.root / ".adevv/versions/1.5.3"
+        self.plantilla = self.origen / "adevv/reglas_globales.md"
+        self.plantilla.parent.mkdir(parents=True)
+        fuente = Path(__file__).resolve().parents[1] / "adevv"
+        shutil.copyfile(fuente / "sync.py", self.origen / "adevv/sync.py")
+        for nombre in ("task-dev", "bug-fix", "task-add", "bug-add", "commit"):
+            destino = self.origen / "skills" / nombre
+            destino.mkdir(parents=True)
+            shutil.copyfile(fuente.parent / "skills" / nombre / "SKILL.md", destino / "SKILL.md")
+        self.plantilla.write_text("Regla de prueba", encoding="utf-8")
+        store.set_active_info({"version": "1.5.3", "origen": "publicada"})
+
+    def test_instalacion_sobre_perfiles_personales_y_actualizacion_desde_version_entrante(self):
+        personal = b"\xef\xbb\xbf# Personal\r\nRegla propia sin salto final"
+        for ruta in self.destinos.values():
+            ruta.write_bytes(personal)
+        self.assertEqual(cli.comando_instalar(False, io.StringIO(), io.StringIO()), 0)
+        for clave, ruta in self.destinos.items():
+            original = ruta.read_bytes()
+            self.assertTrue(original.startswith(personal))
+            self.assertIn(b"Regla de prueba", original)
+            self.assertNotIn(ruta.name, store.get_sync_registry(clave)["files"])
+            ruta.write_bytes(original + b"\r\nNota posterior")
+        for estado in sync.sincronizar_destinos().values():
+            self.assertTrue(estado["sin_cambios"])
+        nueva = self.origen.with_name("1.5.4")
+        shutil.copytree(self.origen, nueva)
+        (nueva / "adevv/reglas_globales.md").write_text("Regla revisada", encoding="utf-8")
+        with patch.object(updater, "limpiar_versiones_antiguas"):
+            self.assertEqual(updater._activar_version_publicada(nueva, "1.5.4", None), (True, "OK", []))
+        for ruta in self.destinos.values():
+            contenido = ruta.read_bytes()
+            self.assertTrue(contenido.startswith(personal))
+            self.assertTrue(contenido.endswith(b"\r\nNota posterior"))
+            self.assertEqual(contenido.count(b"Regla revisada"), 1)
+            self.assertNotIn(b"Regla de prueba", contenido)
+            self.assertNotIn(b"\n", contenido.replace(b"\r\n", b""))
+
+    def test_intervencion_manual_y_marcadores_ambiguos(self):
+        sync.sincronizar_destinos()
+        ruta = self.destinos["codex"]
+        original = ruta.read_bytes()
+        for contenido in (
+            original.replace(b"de prueba", b"manual"),
+            original + original,
+            original.split(b"Regla")[0],
+            b"\xff",
+        ):
+            ruta.write_bytes(contenido)
+            resultado = sync.sincronizar_destinos()["codex"]
+            self.assertEqual(resultado["estado"], sync.EstadoDestino.INCOMPLETO)
+            self.assertIn("AGENTS.md", resultado["conflictos"])
+            self.assertEqual(ruta.read_bytes(), contenido)
+            self.assertIn("AGENTS.md", sync.sincronizar_destinos(forzar=True)["codex"]["conflictos"])
+            self.assertEqual(ruta.read_bytes(), contenido)
+
+    def test_instala_regla_real_con_version_previa_y_repara_archivo_ausente(self):
+        fuente = Path(__file__).resolve().parents[1] / "adevv/reglas_globales.md"
+        shutil.copyfile(fuente, self.plantilla)
+        store.set_sync_registry("codex", {"version": "1.5.2", "files": {}})
+        sync.sincronizar_destinos()
+        for clave, ruta in self.destinos.items():
+            texto = ruta.read_text(encoding="utf-8")
+            for dato in (
+                "task_config.yaml",
+                "PROJECT.md",
+                "bug-add",
+                "task-add",
+                "bug-fix",
+                "task-dev",
+                "adevv comprobar <ID>",
+                "main",
+                "aprobación humana explícita",
+                "start-version",
+                "commit",
+                "release",
+            ):
+                self.assertIn(dato, texto)
+            self.assertEqual(texto.count("<!-- adevv:inicio -->"), 1)
+            self.assertIn("commit local sin pedir aprobación", texto)
+            skill = sync.get_target_base(clave) / "skills/commit/SKILL.md"
+            instrucciones = skill.read_text(encoding="utf-8")
+            self.assertIn("commit local sin pedir aprobación", instrucciones)
+            self.assertIn("adevv comprobar <ID>", instrucciones)
+            for reglas in (texto, instrucciones):
+                self.assertIn("git push", reglas)
+                self.assertIn("autorización expresa", reglas)
+            self.assertNotIn("propuesta → aprobación", instrucciones)
+            self.assertEqual(store.get_sync_registry(clave)["version"], "1.5.3")
+        ruta = self.destinos["codex"]
+        ruta.unlink()
+        self.assertEqual(sync.obtener_estado_destino("codex", "1.5.3")["estado"], sync.EstadoDestino.DESFASADO)
+        self.assertFalse(ruta.exists())
+        with patch.object(updater, "limpiar_versiones_antiguas"):
+            cli._resincronizar_desfasados_al_arrancar(io.StringIO(), io.StringIO())
+        self.assertIn("adevv comprobar <ID>", ruta.read_text(encoding="utf-8"))
+
+    def test_cambio_durante_sincronizacion_no_pisa_archivo_ni_actualiza_huella(self):
+        ruta = self.destinos["codex"]
+        ruta.write_bytes(b"Preferencias")
+        escribir = sync._escribir_regla
+
+        def simular_edicion(regla):
+            if regla.ruta == ruta:
+                ruta.write_bytes(b"Otros cambios")
+            escribir(regla)
+
+        with patch.object(sync, "_escribir_regla", side_effect=simular_edicion):
+            resultado = sync.sincronizar_destinos()["codex"]
+        self.assertIn("AGENTS.md", resultado["conflictos"])
+        self.assertEqual(ruta.read_bytes(), b"Otros cambios")
+        self.assertNotIn(ruta.name, store.get_sync_registry("codex")["reglas"])
+
+    def test_ignora_enlaces_incluso_al_forzar(self):
+        ruta = self.destinos["claude"]
+        ruta.write_bytes(b"Privado")
+        with patch.object(sync, "es_enlace", side_effect=lambda p: p == ruta):
+            resultado = sync.sincronizar_destinos(forzar=True)["claude"]
+        self.assertEqual(resultado["estado"], sync.EstadoDestino.INCOMPLETO)
+        self.assertEqual(ruta.read_bytes(), b"Privado")
+
+    def test_destinos_personalizados_override_y_espera(self):
+        perfiles = {"CODEX_HOME": "codex", "CLAUDE_CONFIG_DIR": "claude", "AGY_HOME": "agy"}
+        for variable, carpeta in perfiles.items():
+            (self.root / carpeta).mkdir()
+            os.environ[variable] = str(self.root / carpeta)
+        override = self.root / "codex/AGENTS.override.md"
+        override.write_text("Instrucciones preferentes", encoding="utf-8")
+        store.set_config({"disabled_targets": ["agy"]})
+        self.bucles.return_value = [True]
+        sync.sincronizar_destinos(forzar=True)
+        self.assertEqual(override.read_text(encoding="utf-8"), "Instrucciones preferentes")
+        self.assertFalse((self.root / "claude/CLAUDE.md").exists())
+        self.bucles.return_value = []
+        sync.sincronizar_destinos()
+        self.assertIn("Regla de prueba", override.read_text(encoding="utf-8"))
+        self.assertFalse((self.root / "codex/AGENTS.md").exists())
+        self.assertIn("Regla de prueba", (self.root / "claude/CLAUDE.md").read_text(encoding="utf-8"))
+        self.assertEqual(list((self.root / "agy").iterdir()), [])
+        self.assertFalse(any(p.exists() for p in self.destinos.values()))

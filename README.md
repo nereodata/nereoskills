@@ -20,7 +20,22 @@ pip install --user git+https://github.com/nereodata/nereoskills.git@v0.1.0 && ad
 Al ejecutar `adevv instalar`:
 1. Comprueba si existe una versión publicada superior en el origen y la actualiza automáticamente.
 2. Sincroniza las skills, agentes y workflows en las carpetas globales confirmadas de cada arnés detectado (`~/.claude`, `~/.codex`, `~/.gemini/config`).
-3. Registra huellas SHA-256 de los archivos instalados para proteger tus archivos ajenos o editados a mano.
+3. Instala las [reglas de desarrollo por ficha](adevv/reglas_globales.md) en las instrucciones globales de cada arnés. También las sincroniza al actualizar Adevv.
+4. Registra huellas SHA-256 de los archivos instalados y del bloque de reglas para proteger tus instrucciones personales.
+
+### Reglas para los chats directos
+
+Una instalación por usuario basta para los proyectos que tienen `task_config.yaml` en la raíz. Adevv no añade archivos a cada repositorio. Al abrir una sesión nueva, la regla pide al agente leer la skill correspondiente aunque la petición esté en lenguaje natural. Si pides «registra este bug y corrígelo», el agente debe usar `bug-add`, pasar a `bug-fix` y ejecutar `adevv comprobar <ID>` antes de editar. En `main` puede registrar la ficha y debe detener el desarrollo. Las excepciones requieren autorización expresa. Estas instrucciones guían al agente y no cambian los permisos de escritura del sistema operativo.
+
+| Arnés | Archivo global predeterminado |
+|---|---|
+| [Codex](https://developers.openai.com/codex/guides/agents-md/) | `~/.codex/AGENTS.md` o `AGENTS.override.md` si ya contiene instrucciones |
+| [Claude Code](https://code.claude.com/docs/en/memory) | `~/.claude/CLAUDE.md` |
+| [Antigravity](https://antigravity.google/docs/rules/) | `~/.gemini/GEMINI.md` |
+
+Con perfiles personalizados se usa `CODEX_HOME`, `CLAUDE_HOME` (o `CLAUDE_CONFIG_DIR`) o `AGY_HOME` como carpeta del archivo. Escribe tus preferencias fuera del bloque delimitado por `<!-- adevv:inicio -->` y `<!-- adevv:fin -->`. Si el bloque está editado, incompleto o duplicado, `adevv instalar` indica el archivo en conflicto y lo conserva incluso con `--forzar`. Guarda lo que quieras mantener fuera del bloque, retira solo el bloque conflictivo y repite la instalación.
+
+Los commits locales se hacen sin pedir aprobación tras validar la rama y la ficha. Enviar cambios al remoto con `git push`, abrir o cerrar una versión y publicarla requieren autorización expresa.
 
 Las actualizaciones, también `adevv actualizar X.Y.Z`, se instalan aunque haya bucles en marcha. Cada versión ocupa su propia carpeta y las versiones existentes se conservan sin sobrescribir. Los motores desde v0.5 toman la versión activa al terminar su paso actual; el gateway la toma entre vueltas de polling. Desde v1.0.0 solo recargan si el destino es de v0.5.0 o posterior y acepta sus opciones; si no (por ejemplo, al volver atrás a una versión anterior), siguen con su versión, conservan su PID y avisan una vez en su log y por Telegram de que hace falta reiniciarlos. Los motores anteriores requieren reinicio manual, según el aviso de actualización; al volver atrás a una versión anterior a v0.5.0, los de v0.5.0 a v0.6.1 se detienen al terminar su paso.
 
