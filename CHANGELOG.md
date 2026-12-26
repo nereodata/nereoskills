@@ -4,6 +4,13 @@ Todos los cambios relevantes de este proyecto se documentan en este archivo.
 
 ## [Sin publicar]
 
+## [1.5.0] - 2026-12-26
+
+### Corregido
+
+- **B-ADV-0066**. Evaluación independiente ante rechazos repetidos, con aceptación motivada, corrección acotada o aviso de intervención humana.
+- **B-ADV-0067**. Continuidad de los hilos independientes de Artemisa y Hades durante la ficha, incluida la reanudación del bucle.
+
 ## [1.4.0] - 2026-12-18
 
 ### Añadido

@@ -51,13 +51,13 @@ class EntregaTests(unittest.TestCase):
         with patch.object(motor, "_invocar_con_reservas", side_effect=editar), patch.object(motor, "avisar"):
             return motor.bucle(self.root, max_pasos=1, espera_max=0, reintentos_arnes=0)
 
-    def terminar(self, *args):
+    def terminar(self, *args, **kwargs):
         motor.intervencion._actualizar_estado_ficha(self.ficha, "completed")
         (self.root / "archivo [1].txt").write_text("listo\n", encoding="utf-8")
         return 0, {}, "Listo"
 
     def test_solo_el_motor_confirma_y_verifica_el_commit(self):
-        def editar(root, rol, paso, iid, prompt):
+        def editar(root, rol, paso, iid, prompt, **kwargs):
             self.assertEqual((rol, paso, iid), ("artemisa", "task-dev", self.iid))
             self.assertIn("sin preparar", prompt)
             self.assertEqual(self.git("rev-parse", "HEAD"), self.inicial)
@@ -94,7 +94,7 @@ class EntregaTests(unittest.TestCase):
         self.assertEqual((self.root / "archivo [1].txt").read_text(encoding="utf-8"), "edición posterior")
 
     def test_timeout_con_ediciones_no_confirma_ni_deja_cerrada_la_ficha(self):
-        def editar(*args):
+        def editar(*args, **kwargs):
             self.terminar()
             return 124, {}, "interrumpido"
 
@@ -104,7 +104,7 @@ class EntregaTests(unittest.TestCase):
         self.assertEqual(motor.frontmatter(self.ficha)["status"], "in_progress")
 
     def test_pregunta_humana_confirma_la_entrega_bloqueada_y_permite_reanudar(self):
-        def preguntar(root, rol, paso, iid, prompt):
+        def preguntar(root, rol, paso, iid, prompt, **kwargs):
             (root / "avance.py").write_text("PARCIAL = True\n", encoding="utf-8")
             motor.intervencion.solicitar(root, motor, iid, "¿Confirmas la decisión?", self.rama)
             return 1, {"intervencion": "pregunta registrada"}, "Pregunta registrada"
@@ -163,7 +163,7 @@ class EntregaTests(unittest.TestCase):
         self.assertIn("reintentar", [r.get("decision") for r in motor.leer_metricas(self.root)])
 
     def test_no_confirma_en_otra_rama(self):
-        def editar(*args):
+        def editar(*args, **kwargs):
             self.git("switch", "-qc", "otra")
             return self.terminar()
 
@@ -248,7 +248,7 @@ class EntregaTests(unittest.TestCase):
             self.git("config", "user.name", "Test")
             self.git("config", "user.email", "test@example.invalid")
 
-            def editar(*args):
+            def editar(*args, **kwargs):
                 requisitos.with_name("req_analysis.md").write_bytes(b"Analisis\r\n")
                 return 0, {}, "ok"
 
@@ -257,7 +257,7 @@ class EntregaTests(unittest.TestCase):
             self.assertEqual(self.git("show", "HEAD:docs/requirements/req_analysis.md"), "Analisis")
 
     def test_validacion_roja_impide_el_commit(self):
-        def editar(*args):
+        def editar(*args, **kwargs):
             (self.root / "error.py").write_text("def roto(\n", encoding="utf-8")
             return self.terminar()
 

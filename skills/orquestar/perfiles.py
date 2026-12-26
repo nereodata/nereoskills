@@ -202,6 +202,14 @@ def rol_de(
 ) -> tuple[str, dict]:
     cfg = config(root)
     rol = rol_explicito or ("hades" if paso in REVISION else ("artemisa" if paso in DESARROLLO else "atenea"))
+    if rol == "evaluador":
+        base = cfg.get(rol) or {
+            "harness": "codex",
+            "model": "gpt-6.3-astra",
+            "effort": "high",
+            "reserva": [{"harness": "agy", "model": "gemini-4-neon", "effort": "high"}],
+        }
+        return rol, ajustes(base, paso, dificultad or "media")
     base = cfg.get(rol) or cfg.get("atenea") or {"harness": "agy", "model": "gemini-4-carbon", "effort": "medium"}
     elegido = ajustes(base, paso, dificultad or "media")
     if iid and fichero_fn:

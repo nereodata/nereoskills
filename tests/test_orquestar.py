@@ -566,43 +566,219 @@ class OrquestadorLigeroTests(unittest.TestCase):
         self.assertEqual(resultado, "OK")
         self.assertIn(f"Producto revisado: {motor.huella_producto(self.root)}", informe.read_text(encoding="utf-8"))
 
-    def test_rechazo_hades_escala_dificultad_sin_bloquear_y_reintenta(self):
-        self.tarea("T-DEM-0001", "completed", dif="sencilla")
-        dificultades_dev = []
-        rechazos = 0
+    def _ejemplo_replanteamiento(self, decisiones, codigo_verificacion=0):
+        iid = "T-DEM-0001"
+        self.tarea(iid, "completed")
+        rechazo = "**Veredicto:** RECHAZADO\n- 🟠 (para: desarrollador): Falta X.\n"
+        llamadas = []
+        decisiones = iter(decisiones)
 
-        def fake_invocar(root, rol, paso, iid, prompt, cmd_override=None, **kw):
-            nonlocal rechazos
+        def fake_invocar(root, rol, paso, arg, prompt, *args, **kw):
+            llamadas.append((rol, paso))
             if paso == "revisar-tarea":
-                rechazos += 1
-                if rechazos <= 5:
-                    self.escribir(
-                        "docs/review/code_reviews/T-DEM-0001-code-review.md",
-                        "**Veredicto:** RECHAZADO\n- 🔴 **CRÍTICO** (para: desarrollador): Falta X.\n",
-                    )
-                    return 0, {"modelos": {}, "duracion_s": 2}, "RECHAZADO"
-                self.escribir("docs/review/code_reviews/T-DEM-0001-code-review.md", "**Veredicto:** APROBADO\n")
-                return 0, {"modelos": {}, "duracion_s": 2}, "APROBADO"
+                self.escribir(f"docs/review/code_reviews/{iid}-code-review.md", rechazo)
+                huella = motor.huella_producto(root)
+                motor.registrar_evidencia(root, huella, "pruebas enfocadas", codigo_verificacion)
+                motor.registrar(
+                    root,
+                    {
+                        "tipo": "verificacion",
+                        "id": iid,
+                        "arbol": huella,
+                        "comando": "pruebas enfocadas",
+                        "codigo": codigo_verificacion,
+                    },
+                )
+                return 0, {}, rechazo
+            if paso == "replantear-tarea":
+                self.assertEqual(rol, "evaluador")
+                return (
+                    0,
+                    {"arnes": "codex", "modelo": "gpt-6.3-astra"},
+                    "DECISION: " + next(decisiones) + "\nRazón concreta.",
+                )
             if paso == "revisar-version":
                 self.escribir("docs/review/versions/v0.1-arquitectura.md", "**Veredicto:** APROBADO\n")
-                return 0, {"modelos": {}, "duracion_s": 2}, "APROBADO"
-            dif_actual = motor.perfiles.dificultad_de(root, iid, motor.fichero_de)
-            dificultades_dev.append(dif_actual)
-            self.tarea("T-DEM-0001", "completed", dif=dif_actual)
-            return 0, {"modelos": {}, "duracion_s": 2}, "Intento"
+                return 0, {}, "**Veredicto:** APROBADO"
+            self.tarea(iid, "completed")
+            return 0, {}, "Corregido"
 
         with (
             patch.object(motor, "git", return_value="release/v0.1"),
             patch.object(motor, "_invocar_con_reservas", side_effect=fake_invocar),
+            patch.object(motor, "avisar") as aviso,
+        ):
+            rc = motor.bucle(self.root, espera_max=0)
+        self.assertEqual(
+            motor.motivo_informe(self.root / f"docs/review/code_reviews/{iid}-code-review.md"), "informe rechazado"
+        )
+        estado = motor.frontmatter(motor.fichero_de(self.root, iid))
+        return rc, estado, llamadas, aviso
+
+    def test_replanteamiento_acepta_tras_tres_rechazos_con_pruebas_verdes(self):
+        rc, estado, llamadas, aviso = self._ejemplo_replanteamiento(["APROBAR"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(estado["status"], "completed")
+        self.assertEqual(llamadas.count(("hades", "revisar-tarea")), 3)
+        self.assertEqual(llamadas.count(("evaluador", "replantear-tarea")), 1)
+        self.assertTrue(any("evaluación independiente APROBAR" in str(c) for c in aviso.call_args_list))
+        self.assertEqual(motor.motivo_revision(self.root, "T-DEM-0001"), "")
+
+    def test_replanteamiento_bloquea_y_avisa_si_requiere_humano(self):
+        rc, estado, llamadas, aviso = self._ejemplo_replanteamiento(["BLOQUEAR"])
+        self.assertEqual(rc, 1)
+        self.assertEqual(estado["status"], "blocked")
+        self.assertEqual(estado["pendiente_de"], "humano")
+        self.assertEqual(llamadas.count(("hades", "revisar-tarea")), 3)
+        self.assertTrue(any("evaluación independiente BLOQUEAR" in str(c) for c in aviso.call_args_list))
+
+    def test_replanteamiento_concede_una_correccion_y_no_bucles_infinitos(self):
+        rc, estado, llamadas, aviso = self._ejemplo_replanteamiento(["CONTINUAR", "CONTINUAR"])
+        self.assertEqual(rc, 1)
+        self.assertEqual(estado["status"], "blocked")
+        self.assertEqual(llamadas.count(("hades", "revisar-tarea")), 4)
+        self.assertEqual(llamadas.count(("evaluador", "replantear-tarea")), 2)
+
+    def test_replanteamiento_no_aprueba_pruebas_rojas(self):
+        rc, estado, llamadas, aviso = self._ejemplo_replanteamiento(["APROBAR", "APROBAR"], codigo_verificacion=1)
+        self.assertEqual(rc, 1)
+        self.assertEqual(estado["status"], "blocked")
+        self.assertEqual(llamadas.count(("hades", "revisar-tarea")), 4)
+        self.assertEqual(motor.motivo_revision(self.root, "T-DEM-0001"), "informe rechazado")
+
+    def test_evidencia_ausente_o_solo_de_otra_ficha_no_autoriza_el_arbitraje(self):
+        huella = motor.huella_producto(self.root)
+        self.assertFalse(motor._evidencia_actual_verde(self.root, huella, "T-DEM-0001"))
+        motor.registrar_evidencia(self.root, huella, "pruebas ajenas", 0)
+        motor.registrar(
+            self.root,
+            {"tipo": "verificacion", "id": "T-DEM-0002", "arbol": huella, "comando": "pruebas ajenas", "codigo": 0},
+        )
+        self.assertFalse(motor._evidencia_actual_verde(self.root, huella, "T-DEM-0001"))
+
+    def test_hilos_separados_y_reanudados_de_verdad_en_cada_ronda_y_reinicio(self):
+        self.tarea("T-DEM-0001")
+        self.tarea("T-DEM-0002", weight=200)
+        self.escribir(
+            "orchestration.json",
+            json.dumps(
+                {
+                    "artemisa": {"harness": "agy", "model": "neon", "effort": "high"},
+                    "hades": {"harness": "codex", "model": "astra", "effort": "high"},
+                }
+            ),
+        )
+        llamadas = []
+
+        def fake_lanzar(cmd, root, harness, *, contexto, entrada=None, **kw):
+            rol, paso, iid = (contexto[k] for k in ("rol", "paso", "id"))
+            hilo = f"{rol}-{iid}"
+            reanudado = "resume" in cmd or "--conversation" in cmd
+            anteriores = sum(c[0:2] == (rol, iid) for c in llamadas)
+            llamadas.append((rol, iid, reanudado))
+            if reanudado:
+                self.assertIn(hilo, cmd)
+                self.assertIn("Retoma", entrada or cmd[cmd.index("-p") + 1])
+            if paso == "task-dev":
+                self.tarea(iid, "completed", weight=100 if iid.endswith("1") else 200)
+                return 0, {"sesion": hilo}, "Completado"
+            if paso == "revisar-tarea":
+                resultado = "RECHAZADO" if not anteriores and iid.endswith("1") else "APROBADO"
+                informe = f"**Veredicto:** {resultado}\n"
+                self.escribir(f"docs/review/code_reviews/{iid}-code-review.md", informe)
+                return 0, {"sesion": hilo}, informe
+            informe = "**Veredicto:** APROBADO\n"
+            self.escribir("docs/review/versions/v0.1-arquitectura.md", informe)
+            return 0, {"sesion": hilo}, informe
+
+        with (
+            patch.object(motor, "git", return_value="release/v0.1"),
+            patch.object(motor, "buscar_ejecutable", side_effect=lambda nombre: nombre),
+            patch.object(motor, "lanzar", side_effect=fake_lanzar),
             patch.object(motor, "avisar"),
         ):
-            rc = motor.bucle(self.root, reintentos=1, espera_max=0)
+            self.assertEqual(motor.bucle(self.root, max_pasos=2, espera_max=0), 0)
+            self.assertEqual(motor.bucle(self.root, espera_max=0), 0)
+        self.assertEqual(
+            llamadas[:6],
+            [
+                ("artemisa", "T-DEM-0001", False),
+                ("hades", "T-DEM-0001", False),
+                ("artemisa", "T-DEM-0001", True),
+                ("hades", "T-DEM-0001", True),
+                ("artemisa", "T-DEM-0002", False),
+                ("hades", "T-DEM-0002", False),
+            ],
+        )
 
-        self.assertEqual(rc, 0)
-        fm = motor.frontmatter(motor.fichero_de(self.root, "T-DEM-0001"))
-        self.assertEqual(fm["status"], "completed")
-        self.assertEqual(fm["dificultad"], "dificil")
-        self.assertEqual(dificultades_dev, ["sencilla", "media", "media", "dificil", "dificil"])
+    def test_hilo_perdido_reintenta_nuevo_contexto_sin_mezclar_roles(self):
+        self.escribir(
+            "orchestration.json", json.dumps({"artemisa": {"harness": "codex", "model": "astra", "effort": "high"}})
+        )
+        sesiones = {
+            "artemisa": {"perfil": ["codex", "astra", "high"], "sesion": "hilo-antiguo"},
+            "hades": {"perfil": ["codex", "astra", "high"], "sesion": "hilo-hades"},
+        }
+        with (
+            patch.object(motor, "buscar_ejecutable", return_value="codex"),
+            patch.object(
+                motor, "lanzar", side_effect=[(1, {}, "session not found"), (0, {"sesion": "hilo-nuevo"}, "OK")]
+            ) as lanzador,
+        ):
+            codigo, _, _ = motor._invocar_con_reservas(
+                self.root,
+                "artemisa",
+                "task-dev",
+                "T-DEM-0001",
+                "completo",
+                sesiones=sesiones,
+                prompt_reanudacion="corto",
+            )
+        self.assertEqual(codigo, 0)
+        self.assertIn("hilo-antiguo", lanzador.call_args_list[0].args[0])
+        self.assertEqual(lanzador.call_args_list[0].kwargs["entrada"], "corto")
+        self.assertNotIn("resume", lanzador.call_args_list[1].args[0])
+        self.assertEqual(lanzador.call_args_list[1].kwargs["entrada"], "completo")
+        self.assertEqual(sesiones["artemisa"]["sesion"], "hilo-nuevo")
+        self.assertEqual(sesiones["hades"]["sesion"], "hilo-hades")
+
+    def test_conservar_hilo_de_reserva_si_sigue_disponible(self):
+        self.escribir(
+            "orchestration.json",
+            json.dumps(
+                {
+                    "artemisa": {
+                        "harness": "agy",
+                        "model": "neon",
+                        "effort": "high",
+                        "reserva": [{"harness": "codex", "model": "astra", "effort": "high"}],
+                    }
+                }
+            ),
+        )
+        sesiones = {
+            "artemisa": {
+                "perfil": ["codex", "astra", "high"],
+                "solicitado": ["agy", "neon", "high"],
+                "sesion": "hilo-reserva",
+            }
+        }
+        with (
+            patch.object(motor, "buscar_ejecutable", side_effect=lambda nombre: nombre),
+            patch.object(motor, "lanzar", return_value=(0, {"sesion": "hilo-reserva"}, "OK")) as lanzador,
+        ):
+            codigo, _, _ = motor._invocar_con_reservas(
+                self.root,
+                "artemisa",
+                "task-dev",
+                "T-DEM-0001",
+                "completo",
+                sesiones=sesiones,
+                prompt_reanudacion="corto",
+            )
+        self.assertEqual(codigo, 0)
+        self.assertIn("hilo-reserva", lanzador.call_args.args[0])
+        self.assertEqual(lanzador.call_count, 1)
 
     def test_rechazo_hades_bloquea_si_pide_humano_explicitamente(self):
         self.tarea("T-DEM-0001", "completed")
