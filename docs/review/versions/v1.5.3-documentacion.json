@@ -1,17 +1,11 @@
 {
   "version": "v1.5.3",
   "base": "f5e1950261527c38cbe17c65fe9b445c0a28c710",
-  "huella": "df27b820e8c2d22f0c0e839c12f06b3a32a77157996d75045101a3fe0b8765a8",
-  "alcance": "Contrasté el parche de v1.5.3 con las instrucciones de instalación, actualización de la CLI y del motor, sincronización por perfil y vuelta a 1.5.2 en Codex, Claude Code y Antigravity. Revisé la protección de las preferencias personales, el alta y desarrollo de fichas en chats directos y la autorización para enviar cambios al remoto. La guía de orquestación sigue describiendo correctamente quién hace el commit en el bucle y en una entrega individual con --agente.",
+  "huella": "1d055f36517defdbe659791d0dc022e9a0019f294e964d35adaf8463b3d8dda4",
+  "alcance": "Contrasté el parche de v1.5.3 con las instrucciones de instalación y actualización de la CLI y del motor, las reglas de los chats directos y la protección de las preferencias personales en Codex, Claude Code y Antigravity. El README ya explica cuándo se reintenta la sincronización y cómo verificar por perfil la retirada del bloque global y la recuperación de la aprobación del commit al volver a 1.5.2. La guía de orquestación sigue indicando correctamente quién confirma los cambios en el bucle y con --agente. También comprobé que el README distingue el commit local validado del envío al remoto, que requiere autorización expresa.",
   "revisados": [
     "README.md",
     "docs/orquestacion.md"
   ],
-  "correcciones": [
-    {
-      "documento": "README.md",
-      "motivo": "El README afirma que la primera orden sin bucles reintenta la sincronización. Al volver a 1.5.2, un conflicto en otra skill puede impedir ese reintento y dejar activas la regla y la skill commit de 1.5.3 (B-ADV-0074). Con varios perfiles del mismo arnés que comparten ADEVV_HOME, incluso tras ejecutar adevv instalar en cada uno puede quedar la skill commit de 1.5.3 en conflicto aunque se haya retirado la regla global (B-ADV-0072). En ambos casos el agente puede seguir haciendo commits sin pedir la aprobación prevista en 1.5.2.",
-      "resultado": "Matizar el reintento automático y explicar cómo comprobar la vuelta a 1.5.2. Una vez detenidos los bucles, consultar adevv --version por perfil y, si hay conflictos o copias pendientes, ejecutar adevv instalar sin --forzar para aplicar los cambios seguros. Revisar los conflictos restantes y verificar que se retiró el bloque global y que skills/commit/SKILL.md vuelve a pedir aprobación antes de reanudar los chats."
-    }
-  ]
+  "correcciones": []
 }
