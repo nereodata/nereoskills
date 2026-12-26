@@ -1,0 +1,12 @@
+**Veredicto:** RECHAZADO
+Producto revisado: c633a1b45f60c088c18ad564805f0050ba32d1f87236fa721ab56ef411097883
+
+Revisé el diff de `a00b5fc` a `8dc9178` frente a T-ADV-0066 y `PROJECT.md`. El inventario común y la numeración local son proporcionales al flujo secuencial. Las pruebas y mediciones registradas en la ficha cubren el flujo ordinario y la comparación con 1.4.0. Reutilicé esa evidencia y comprobé los tres casos siguientes con simulaciones en memoria, sin escribir en Git.
+
+## Hallazgos
+
+1. 🟠 **ALTA** · para: desarrollador · destino: resolver · **CA-M-2. Volver a las rutas predeterminadas oculta pendientes.** En `adevv/inventario.py:89-115`, la consulta se limita a las rutas locales y se omite la comparación con HEAD si son las predeterminadas y queda algún Markdown visible. Simulé en HEAD una tarea bloqueada en `docs/plan/encargos/` y un bug cancelado en `docs/plan/bugs/`. Al quitar solo la personalización de tareas en la configuración local, `pendientes_cierre` pasó de señalar la tarea a devolver `[]`. El bug basta para que el inventario parezca completo. Comprobar también este cambio de rutas y cubrir el caso con una carpeta que conserve fichas visibles.
+
+2. 🟠 **ALTA** · para: desarrollador · destino: resolver · **CA-M-1 y CA-M-3. Una respuesta puede reactivar una ficha ajena a la versión activa.** En `skills/orquestar/orquestar.py:1936-1951` y `skills/orquestar/intervencion.py:148-166`, se guarda la respuesta y se cambia la ficha antes de validar su contexto. En `release/v1.5.1`, al responder por ID a una ficha simulada de v1.6, se solicitó pasarla a `planned` y ejecutar `git add` y `git commit`. Validar la ficha una vez resuelta la referencia por ID o por pregunta, antes de consumir la respuesta. Ante discrepancia deben conservarse la pregunta pendiente y la ficha intacta.
+
+3. 🟠 **ALTA** · para: desarrollador · destino: resolver · **CA-M-1. Los reintentos de versión omiten la comprobación de la versión activa.** En `skills/orquestar/orquestar.py:1207-1213`, la condición `not vkey(iid)` excluye a `resolver-version`. Simulé que el primer intento para v1.5.1 cambiaba `project.version` a v1.6 y agotaba el tiempo. Con la misma rama y HEAD, el motor invocó al agente por segunda vez y devolvió éxito, aunque `comprobar_trabajo` rechazaba esa combinación. Antes de reintentar un paso sobre la versión activa, validar también la versión solicitada y detenerse conservando las ediciones si difiere. La apertura desde `main` tiene sus propias precondiciones.
