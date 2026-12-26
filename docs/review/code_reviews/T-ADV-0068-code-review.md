@@ -1,25 +1,13 @@
-**Veredicto:** RECHAZADO
-Producto revisado: 9789c7d626592b4a57516024e642bcaf21b92d63535976f93b2e75b731daf47d
+**Veredicto:** APROBADO
+Producto revisado: c689e8aaef8c4c699cf068adb61fb206f896531e79b8c6adfca9cda15fde8202
 Fecha: 2026-12-26
 Ficha: T-ADV-0068
-Commit revisado: de5206491cb17f8e8c5d938de965c96e26d330b9
+Commit revisado: a8dd091c8689b36fe2eeb75aa7c8d564695ce1f2
 
-Revisé el diff frente a la ficha y a `PROJECT.md`. Las evidencias de Ruff, limpieza de instrucciones y suite completa corresponden a esta huella. Las pruebas cubren rechazo, corrección, aprobación, archivo del dictamen anterior, cambios administrativos y conflicto de ficha. Reproduje los casos siguientes en directorios temporales del proyecto con agentes y operaciones de Git simulados.
+Revisé esta ronda frente a T-ADV-0068, `PROJECT.md` y el dictamen anterior. Los tres hallazgos quedan resueltos. No hay informe de replanteamiento.
 
-## Hallazgos
+- **Revisión de avance.** Si la ficha no está completada al iniciar o terminar la revisión, el motor archiva el avance por separado. Comprobé además con un informe escrito en disco que se conserva byte a byte el rechazo anterior y que, al completar la ficha, el selector exige `revisar-tarea` y el cierre sigue bloqueado.
+- **Trabajo retomado.** La exención requiere que la ficha pase de `planned` a `completed` en el mismo paso. La regresión cubre el cambio crítico ya confirmado seguido de una entrega documental. Se conserva la exención para una entrega íntegramente documental.
+- **Rutas críticas.** El motor compara las reglas iniciales con las finales antes de conceder la exención. La prueba que modifica las reglas junto con código crítico comprueba tanto la selección de `revisar-tarea` como el bloqueo del cierre.
 
-### 🟠 ALTA · Una aprobación de avance libera la entrega posterior (CA-M-1) · para: desarrollador
-
-En `skills/orquestar/orquestar.py:1344-1358`, la invocación individual de Hades publica el dictamen aunque la ficha siga `in_progress`. Reproduje una aprobación en ese estado y después hice que Artemisa modificara `orchestration.json` y marcara la misma ficha como `completed`. El selector pasó a `revisar-version` y `pendientes_cierre()` devolvió `[]`. Hades nunca vio ese cambio crítico.
-
-Conservar la revisión de avance sin que acredite la entrega aún pendiente. Probar que, al terminar esta secuencia, se selecciona `revisar-tarea` y el cierre sigue bloqueado. Una anotación posterior a una entrega ya aprobada debe seguir conservando su aprobación.
-
-### 🟠 ALTA · Al retomar una ficha se exime todo el trabajo por los cambios del último paso (CA-M-1) · para: desarrollador
-
-En `skills/orquestar/orquestar.py:1767-1789, 1831-1867`, la exención se decide con los archivos modificados durante la última invocación. Simulé una ficha `in_progress` con un cambio en `adevv/revisiones.py` ya confirmado y sin dictamen. Al retomar el trabajo desde un árbol limpio, Artemisa terminó el manual y cerró la ficha. El motor incluyó un informe `N/A` en la entrega, saltó a `revisar-version` y dejó el cierre sin pendientes.
-
-Reservar la exención para entregas cuyo alcance completo conoce el motor. Si se retoma trabajo parcial sin esa certeza, dejar pendiente la revisión. Probar el caso junto a la exención válida de una entrega íntegramente documental, sin rastrear el historial.
-
-### 🟡 MEDIA · La entrega puede cambiar las reglas de su propia exención · destino: registrar
-
-En `skills/orquestar/orquestar.py:1778`, el motor consulta las rutas críticas después de las ediciones. Con la configuración inicial, tanto `orchestration.json` como `adevv/revisiones.py` eran críticos. Al cambiar `execution.critical_paths` a `["src/"]` en la misma entrega, `_exencion_revision()` emitió un `N/A` permanente para ambos archivos. Conviene evitar la exención automática cuando la entrega modifica la propia regla de revisión.
+Las correcciones conservan las aprobaciones tras anotaciones administrativas y evitan recorrer el historial en el flujo ordinario. Las evidencias de la suite, el lint global, la limpieza de instrucciones y el formato de los archivos modificados están en verde para esta huella. Comprobé que los 18 archivos que señala el formato global quedan fuera del diff de la tarea.
