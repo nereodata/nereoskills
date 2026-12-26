@@ -1,22 +1,11 @@
 {
   "version": "v1.5.1",
   "base": "e2baf2bb35e42e81541bd2386f57e42721f56a48",
-  "huella": "c689e8aaef8c4c699cf068adb61fb206f896531e79b8c6adfca9cda15fde8202",
-  "alcance": "Contrasté el parche de v1.5.1 y sus pruebas con las dos guías de uso. Revisé las comprobaciones de carpeta, rama, inventario y versión, los avisos y aprobaciones por chat o Telegram, la entrega individual, las exenciones de revisión, la conservación de dictámenes y los bloqueos del cierre.",
+  "huella": "9dfb63f76ba4fbb817596f1e40032dad490e298f0ac159f00037f40753bfe6a9",
+  "alcance": "Contrasté el parche de v1.5.1 y sus pruebas con las dos guías de uso. Revisé los controles de carpeta, rama, versión e inventario, los avisos y las aprobaciones por chat o Telegram, las exenciones y la conservación de dictámenes. El README ya distingue la implementación, el commit local y la revisión independiente. El diagrama de orquestación refleja la prioridad de las revisiones pendientes al reanudar el bucle y los bloqueos que impiden el cierre.",
   "revisados": [
     "README.md",
     "docs/orquestacion.md"
   ],
-  "correcciones": [
-    {
-      "documento": "README.md",
-      "motivo": "La tabla de revisiones, el flujo de desarrollo y el resumen de calidad vinculan la revisión de ficha a las superficies críticas o a un rechazo previo. El flujo sitúa además «completed» y el commit después de Hades. En v1.5.1 una entrega individual o un trabajo retomado pueden requerir revisión aunque el último cambio solo afecte a un manual.",
-      "resultado": "Alinear los tres apartados con el orden real del bucle. Artemisa marca la implementación como «completed» y el motor confirma la entrega local. Si falta un dictamen válido o una exención N/A registrada por el motor, queda pendiente «revisar-tarea» y se bloquea el cierre. Indicar cómo reanudar la revisión tras confirmar una entrega individual y enlazar las condiciones de exención de la guía."
-    },
-    {
-      "documento": "docs/orquestacion.md",
-      "motivo": "El diagrama «Flujo del bucle» vuelve al selector sin pasar por Hades siempre que la superficie no sea crítica. Contradice las condiciones de exención descritas en la propia guía. Además, dirige el flujo a la revisión de versión cuando no hay fichas elegibles, incluso si queda una entrega individual pendiente de revisión o una ficha bloqueada.",
-      "resultado": "Mostrar en el diagrama que el selector atiende primero las entregas completadas sin dictamen válido ni exención registrada, también al reanudar el bucle. Volver a comprobar ese estado tras cada entrega. Si no hay trabajo elegible, distinguir la parada por bloqueos del paso a la revisión documental y de versión."
-    }
-  ]
+  "correcciones": []
 }
