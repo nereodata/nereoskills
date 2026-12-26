@@ -3,7 +3,7 @@
 import os
 import re
 import subprocess
-from adevv import backlog, release_tools
+from adevv import backlog, inventario, release_tools
 from adevv.revisiones import (
     motivo_informe,
     pendientes_cierre,
@@ -32,8 +32,8 @@ def resumen(root, version):
 def _avisos_fichas(root, version):
     try:
         avisos = backlog.avisos_version(root, version)
-    except (backlog.AltaError, OSError) as error:
-        avisos = [f"No se pudieron comprobar las fichas de otros worktrees: {error}"]
+    except (ValueError, RuntimeError, OSError) as error:
+        avisos = [f"No se pudieron comprobar el inventario local: {error}"]
     return "".join(f"\n{aviso}" for aviso in avisos)
 
 
@@ -70,10 +70,8 @@ def validar(root, version, motor):
     clave = clave_version(version)
     version = nombre_version(clave)
     rama = git(root, "branch", "--show-current")
-    if rama not in ("release/" + version, "hotfix/" + version):
-        raise ValueError(
-            f"La versión solicitada no coincide con la revisión final o la rama activa no es release/{version} ni hotfix/{version}."
-        )
+    inventario.comprobar_principal(root)
+    inventario.comprobar_rama(rama, inventario.configuracion(root), version)
     if (root / motor.PARADA).exists():
         raise ValueError("La parada no corresponde a revisión final: petición manual.")
     log = root / motor.LOG
@@ -85,7 +83,7 @@ def validar(root, version, motor):
     if not items:
         raise ValueError("No hay ítems de la versión solicitada.")
     for item in items:
-        if item["status"] not in ("completed", "cancelled"):
+        if item["status"] not in inventario.CERRADO:
             motivo = "bloqueo" if item["status"] == "blocked" else "trabajo pendiente"
             raise ValueError(f"{motivo}: {item['id']} ({item['status']}).")
     pendientes = pendientes_cierre(root, version)
@@ -158,9 +156,7 @@ def cerrar(root, argumento, motor):
     except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as error:
         return f"No se completó el cierre: {error}"
     avisos = _avisos_fichas(root, tag)
-    pendientes = [
-        i for i in motor.backlog(root) if i["status"] not in ("completed", "cancelled") and motor.vkey(i["version"])
-    ]
+    pendientes = [i for i in motor.backlog(root) if i["status"] not in inventario.CERRADO and motor.vkey(i["version"])]
     if not pendientes:
         return f"{tag} publicada. FIN: no quedan tareas con versión pendientes.{avisos}"
     try:

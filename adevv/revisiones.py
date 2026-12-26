@@ -8,7 +8,8 @@ from pathlib import Path
 import re
 import subprocess
 
-from adevv import contexto_ejecucion
+from adevv import contexto_ejecucion, entrega, inventario
+from adevv.inventario import carpetas_maestras, clave_version, nombre_version as nombre_version
 from adevv.registro_metricas import bloqueo, leer_registros
 from adevv.yaml_lite import load_yaml
 
@@ -22,29 +23,6 @@ def _es_ignorado_huella(rel: str) -> bool:
     if len(partes) == 1 and (rel.startswith(("orquestar.", "orquestar_", "telegram.")) or rel == ".env"):
         return True
     return False
-
-
-def clave_version(valor):
-    """Devuelve (mayor, menor, parche); la omisión del parche equivale a cero."""
-    m = re.fullmatch(r"v?(\d+)\.(\d+)(?:\.(\d+))?", str(valor or "").strip())
-    return (int(m[1]), int(m[2]), int(m[3] or 0)) if m else None
-
-
-def nombre_version(clave):
-    """Formatea una tupla (mayor, menor, parche) conservando parches positivos."""
-    return f"v{clave[0]}.{clave[1]}" + (f".{clave[2]}" if clave[2] else "")
-
-
-def carpetas_maestras(root, cfg=None):
-    """Directorios configurados de tareas y bugs maestros."""
-    root = Path(root)
-    if cfg is None:
-        p = root / "task_config.yaml"
-        cfg = (load_yaml(p) or {}) if p.is_file() else {}
-    master = (cfg.get("levels") or {}).get("master") or {}
-    base = root / master.get("path", "docs/plan/")
-    folders = master.get("folders") or {}
-    return tuple(base / folders.get(t, master.get(t, t + "/")) for t in ("tasks", "bugs"))
 
 
 def _rutas_excluidas(root, carpetas=None):
@@ -395,30 +373,29 @@ def diagnostico_revision(root, iid, ficha=None, carpetas=None):
     return f"{iid}: {motivo}; obtener revisión con revisar-tarea y volver a validar el cierre."
 
 
-def pendientes_cierre(root, version, cfg=None):
-    """Enumera maestros abiertos o completados sin revisión válida de la versión indicada."""
+def pendientes_cierre(root, version, cfg=None, *, apertura=False):
+    """Trabajo sin resolver hasta la versión indicada. Solo revisar entregas de la actual."""
     root = Path(root)
-    if cfg is None:
-        p = root / "task_config.yaml"
-        cfg = (load_yaml(p) or {}) if p.is_file() else {}
+    limite = clave_version(version)
+    if not limite:
+        return [f"Versión inválida: {version}"]
     carpetas = carpetas_maestras(root, cfg)
+    try:
+        fichas = inventario.fichas(root, carpetas)
+    except (ValueError, OSError, entrega.EntregaError) as error:
+        return [str(error)]
     pendientes = []
-    for carpeta in carpetas:
-        if not carpeta.is_dir():
+    for iid, (path, fm) in fichas.items():
+        vk = clave_version(fm.get("version"))
+        if not vk or vk > limite or (apertura and vk == limite):
             continue
-        for path in sorted(carpeta.glob("*.md")):
-            texto = path.read_text(encoding="utf-8")
-            m = re.match(r"^---\s*\n(.*?)\n---", texto, re.S)
-            fm = (load_yaml(m[1]) or {}) if m else {}
-            if not fm.get("id") or fm.get("parent_id") or clave_version(fm.get("version")) != clave_version(version):
-                continue
-            iid, status = str(fm["id"]), str(fm.get("status", "")).lower()
-            if status == "completed":
-                mensaje = diagnostico_revision(root, iid, path, carpetas)
-                if mensaje:
-                    pendientes.append(mensaje)
-            elif status not in {"cancelled", "superseded", "rejected"}:
-                pendientes.append(f"{iid}: trabajo pendiente ({status or 'sin estado'}).")
+        status = str(fm.get("status", "")).strip().lower()
+        if status not in inventario.CERRADO:
+            pendientes.append(f"{iid}: trabajo pendiente en {nombre_version(vk)} ({status or 'sin estado'}).")
+        elif vk == limite and status == "completed":
+            mensaje = diagnostico_revision(root, iid, path, carpetas)
+            if mensaje:
+                pendientes.append(mensaje)
     return pendientes
 
 

@@ -30,7 +30,7 @@ class GatewayTests(unittest.TestCase):
         cls._tpl_dir = tempfile.TemporaryDirectory()
         cls._tpl_root = Path(cls._tpl_dir.name) / "tpl"
         cls._tpl_root.mkdir()
-        for args in (("init", "-q"), ("config", "user.email", "t@t"), ("config", "user.name", "t")):
+        for args in (("init", "-qb", "main"), ("config", "user.email", "t@t"), ("config", "user.name", "t")):
             subprocess.run(["git", *args], cwd=cls._tpl_root, check=True, capture_output=True, text=True)
         (cls._tpl_root / "task_config.yaml").write_text("prefix: ADV\n", encoding="utf-8")
         tarea = cls._tpl_root / "docs/plan/tasks/T-ADV-0002-vista.md"

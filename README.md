@@ -168,7 +168,7 @@ Para migrar el propio repositorio fuente de Adevv (que utiliza una junction `.ag
 
 ### Orquestación ligera y calidad
 
-Abre y cierra las versiones desde la carpeta principal. Antes de abrir otra versión, comprueba que la anterior esté integrada en `main` y tenga su etiqueta anotada. Reserva los worktrees para desarrollo paralelo solicitado expresamente.
+Trabaja por turnos en la carpeta principal y en una sola rama de versión. Ejecuta `adevv comprobar <ID>` antes de retomar una ficha por separado o `adevv comprobar` para revisar cambios locales. Antes de abrir otra versión desde `main`, comprueba que la anterior esté integrada, etiquetada y sin trabajo pendiente.
 
 Antes de publicar, el motor revisa también los manuales y tutoriales afectados que no se han editado. Registra las correcciones en la versión en curso y repite la revisión. La [guía de orquestación](docs/orquestacion.md) explica cómo se verifica la vigencia del informe.
 

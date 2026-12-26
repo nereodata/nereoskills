@@ -162,6 +162,21 @@ class EntregaTests(unittest.TestCase):
         self.assertEqual(self.git("status", "--porcelain"), "")
         self.assertIn("reintentar", [r.get("decision") for r in motor.leer_metricas(self.root)])
 
+    def test_no_reanuda_si_la_ficha_ya_no_pertenece_a_la_version(self):
+        def cambiar_version(*args, **kwargs):
+            texto = self.ficha.read_text(encoding="utf-8")
+            self.ficha.write_text(texto.replace("v1.3.11", "v1.4"), encoding="utf-8")
+            return 124, {"sesion": "hilo-1"}, "timeout"
+
+        with (
+            patch.object(motor, "_invocar_con_reservas", side_effect=cambiar_version) as invocar,
+            patch.object(motor, "avisar"),
+        ):
+            self.assertEqual(motor.bucle(self.root, max_pasos=1, reintentos_arnes=1), 1)
+        invocar.assert_called_once()
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.inicial)
+        self.assertEqual(motor.frontmatter(self.ficha)["version"], "v1.4")
+
     def test_no_confirma_en_otra_rama(self):
         def editar(*args, **kwargs):
             self.git("switch", "-qc", "otra")

@@ -24,11 +24,8 @@ Se emplea un modelo de Trunk-Based Development adaptado donde las ramas se aline
 *   **`hotfix/vX.Y.Z` (Corrección urgente — avanza la `Z` Patch):**
     *   *Ejemplo:* `hotfix/v1.1.1`
     *   Se emplean para corregir bugs críticos detectados en una versión ya distribuida en producción que no pueden esperar al siguiente bloque funcional.
-    *   **Nacen desde el *tag* de la versión afectada**, *no* desde `main` (especialmente crítico si `main` ya contiene tareas del próximo bloque funcional).
-    *   Ejemplo de creación: `git checkout -b hotfix/v1.1.1 v1.1.0`
-    *   Al terminar: Se hace la release del parche (`v1.1.1`), y **obligatoriamente** se realiza:
-        1.  Merge del `hotfix` hacia `main`.
-        2.  Merge del `hotfix` hacia la rama `release/` activa para asegurar que el parche convive en futuras iteraciones.
+    *   Tras cerrar la versión anterior en `main`, abre la rama del parche en la carpeta principal. Comprueba que `project.version` corresponde al parche.
+    *   Al terminar, integra el parche en `main` mediante `/release`.
 
 ## 3. Estrategia de Merge
 
@@ -43,7 +40,7 @@ La regla de integrar los cambios de desarrollo en `main` se refuerza a dos nivel
 1.  **Nivel Git (GitHub/GitLab):** Configurar branch protection en el repositorio remoto:
     *   Require pull request / merge request antes de merge.
     *   No permitir push directo (ni siquiera para admins en entorno productivo).
-2.  **Nivel Skill:** La skill `/commit` valida la rama activa antes de ejecutar. Si detecta `main`, advierte al usuario y requiere confirmación explícita para continuar.
+2.  **Nivel Skill:** La skill `/commit` comprueba la rama activa antes de confirmar cambios de desarrollo. Si detecta `main`, detiene la operación.
 
 > En fase de desarrollo individual, el nivel Skill puede ser suficiente. La protección a nivel Git se recomienda activar cuando haya más de un contribuidor o cuando el proyecto tenga usuarios en producción.
 
@@ -61,18 +58,9 @@ Las etiquetas (tags) se crean **exclusivamente** a través de la skill `/release
 
 ## 6. Tareas Incompletas entre Versiones
 
-Si una tarea asignada a `release/vX.Y` no se completa antes de querer cerrar el bloque, se aplica la siguiente política (en orden de preferencia):
+Antes de abrir o cerrar una versión, resuelve los pendientes de las versiones anteriores. El cierre también requiere resolver los de la versión activa. Si se propone aplazar o descartar una ficha, conserva su asignación hasta que el usuario decida. Las fichas futuras permanecen en espera.
 
-1.  **Revertir la tarea incompleta** de la rama release (`git revert` de sus commits) y reasignarla a la siguiente versión. Es la opción preferida si los commits de la tarea son identificables y aislados.
-2.  **Mover la tarea a la siguiente versión** sin revertir, si el código incompleto no afecta a la estabilidad ni introduce funcionalidad visible al usuario (ej. refactors internos parciales, código muerto aún no conectado).
-3.  **No cerrar el bloque** hasta completar o descartar la tarea. Aceptable si la tarea está próxima a terminarse y el retraso es menor.
-
-> **Nunca** se usa la estrategia de feature flags para aislar trabajo incompleto en este modelo. Los feature flags añaden complejidad de runtime que no se justifica en equipos pequeños. Si el código no está listo, no viaja a `main`.
-
-Para prevenir esta situación:
-*   Planificar bloques funcionales con tareas atómicas e independientes.
-*   Revisar el alcance del bloque antes de iniciar si se detecta riesgo de no completar alguna tarea.
-*   **Subramas para tareas largas o complejas:** Si una tarea se prevé extensa o con riesgo de no completarse dentro del bloque, se puede trabajar en una subrama nacida desde la release (ej. `release/v1.2/T-[PRJ]-XXXX`). De este modo, la rama `release/` se mantiene limpia y la tarea solo se integra (merge a `release/`) cuando está terminada. Si no se completa a tiempo, la subrama simplemente no se mergea y se reasigna a la siguiente versión.
+Los agentes trabajan por turnos sobre la misma copia principal. Si se solicita desarrollo en otra copia o rama por tarea, detén la operación excepcional hasta que el usuario indique cómo proceder.
 
 ## 7. Staging y Validación Pre-Producción
 
@@ -106,12 +94,6 @@ main (v1.1.0) ── tag: v1.1.0
   │      ├─ T-[PRJ]-XXXX (feature B)
   │      ├─ B-[PRJ]-XXXX (bug no urgente, va con el bloque)
   │      └─ T-[PRJ]-XXXX (feature C)
-  │
-  │   (mientras tanto, bug urgente en prod)
-  ├─> hotfix/v1.1.1 (desde tag v1.1.0)
-  │     └─ B-[PRJ]-XXXX (fix crítico)
-  │     /release → merge commit → main (tag v1.1.1)
-  │     merge → release/v1.2 (incorporar el fix)
   │
   │   (bloque completo y validado)
   │   /release → merge commit → main (tag v1.2.0)

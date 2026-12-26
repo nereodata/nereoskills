@@ -23,7 +23,7 @@ except ImportError:
 
 from adevv import supervision
 from adevv.registro_metricas import leer_registros, registrar as escribir_registro
-from adevv.yaml_lite import load_yaml
+from adevv.inventario import frontmatter
 
 _HERRAMIENTAS_CLAUDE = "Read,Glob,Grep,Edit,Write"
 _PERMISOS_AGY = json.dumps(
@@ -179,9 +179,7 @@ def ajustes(base: dict, paso: str = "", dificultad: str | None = None) -> dict:
 def frontmatter_ficha(path: Path | None) -> dict:
     if not path or not Path(path).is_file():
         return {}
-    texto = Path(path).read_text(encoding="utf-8", errors="replace")
-    m = re.match(r"^---\s*\n(.*?)\n---", texto, re.S)
-    return (load_yaml(m[1]) or {}) if m else {}
+    return frontmatter(Path(path))
 
 
 def dificultad_de(root: Path, iid: str | None, fichero_fn=None) -> str:

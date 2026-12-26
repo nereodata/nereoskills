@@ -15,7 +15,7 @@ Ejecuta el cierre en la carpeta principal del repositorio.
 - **Revisión documental primero.** Ejecuta `adevv orquestar` en la rama de la versión para revisar los manuales, tutoriales y guías que pueda afectar el cambio, incluidos los que no aparecen en el diff. Si se detectan correcciones, el motor crea las tareas de la misma versión y las resuelve antes de continuar el cierre.
 - **Rama**: `release/vX.Y` o `hotfix/vX.Y.Z` → coincide con `task_config.yaml::project.version`.
 - **Backlog**: Tareas cerradas (ver `adevv release completitud` si necesario).
-- Ejecutar `adevv fichas-pendientes vX.Y.Z` desde la rama que se va a cerrar e incluir cualquier aviso al confirmar el cierre.
+- Ejecutar `adevv comprobar` y `adevv fichas-pendientes vX.Y.Z` desde la rama que se va a cerrar. Si fallan, detener el cierre e indicar el motivo. Conservar los pendientes de esta versión y de las anteriores hasta que se resuelvan o se decida expresamente su destino.
 - **Manifiestos**: Versiones alineadas (`adevv release manifiestos`).
 - **Changelog**: Sección de versión presente; generar si falta (`adevv release changelog`).
 - **CI Preflight**: Ejecutar comandos en `task_config.yaml::release.preflight`.
@@ -32,7 +32,6 @@ Ejecuta el cierre en la carpeta principal del repositorio.
   ```
 - La función exige una revisión documental vigente, valida manifiestos, changelog y etiquetas, y prepara el merge en la carpeta principal. Evalúa `release.preflight` sobre el árbol integrado y reutiliza evidencias del mismo producto. Publica `main` y la etiqueta anotada mediante un único push atómico. Ante un fallo previo al push, vuelve a la rama original si el árbol sigue limpio. Si el preflight deja ediciones, las conserva e indica cómo revisar el estado.
 - Tras éxito queda en `main`. Eliminar la rama release cerrada con `git branch -d release/vX.Y`.
-- Para hotfix, si hay una release abierta, integrar después el fix en ella y publicar esa rama como antes.
 
 ### 4. Verificación Post-Tag
 - Vigilar compilación/CI: `gh run watch` u observar panel.

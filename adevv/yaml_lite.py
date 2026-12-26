@@ -96,10 +96,12 @@ def load_yaml(source: Union[str, Path]) -> Any:
     """Carga YAML desde un archivo o cadena de texto, usando PyYAML si esta presente."""
     try:
         import yaml
+
         if isinstance(source, Path):
             with open(source, "r", encoding="utf-8") as f:
                 return yaml.safe_load(f)
-        return yaml.safe_load(str(source))
+        # Las cabeceras del inventario se leen en lote. Usar el lector seguro nativo si está disponible.
+        return yaml.load(str(source), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
     except ImportError:
         pass
 
@@ -117,6 +119,7 @@ def dump_yaml(data: Any, path: Path | None = None) -> str:
     """Serializa un objeto Python a formato YAML minimalista."""
     try:
         import yaml
+
         dumped = yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
         if path:
             path.write_text(dumped, encoding="utf-8")

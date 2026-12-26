@@ -27,7 +27,15 @@ if str(_REPO_ROOT) not in sys.path and (_REPO_ROOT / "adevv").is_dir():
     sys.path.insert(0, str(_REPO_ROOT))
 
 from adevv import backlog as altas_backlog  # noqa: E402
-from adevv import contexto_ejecucion, entrega, registro_metricas, revision_documental, supervision, yaml_lite  # noqa: E402
+from adevv import (
+    contexto_ejecucion,
+    entrega,
+    inventario,
+    registro_metricas,
+    revision_documental,
+    supervision,
+    yaml_lite,
+)  # noqa: E402
 from adevv.release_tools import motivo_apertura  # noqa: E402
 from adevv.revisiones import (  # noqa: E402
     EVIDENCIAS,
@@ -101,7 +109,7 @@ TELEGRAM_SESIONES = "orquestar_telegram.json"
 PROMPT_FILE_DEFAULT = "orquestar_prompt.txt"
 PRODUCTO = "docs/review/versions/{v}-producto.md"
 _GATEWAY_SOLO_AVISOS = "las credenciales globales solo se usan para avisos; configura .env en el proyecto para escuchar"
-CERRADO = {"completed", "cancelled", "superseded", "rejected"}
+CERRADO = inventario.CERRADO
 FUERA = CERRADO | {"blocked"}
 PROPIOS = (
     METRICAS,
@@ -441,12 +449,11 @@ def backlog_dirs(root: Path) -> tuple[Path, Path]:
 def fichero_de(root: Path, iid: str) -> Path | None:
     if not iid:
         return None
-    patron = re.compile(rf"^{re.escape(iid)}(?:[-.]|$)")
     for carpeta in backlog_dirs(root):
         if not carpeta.is_dir():
             continue
         for f in sorted(carpeta.glob("*.md")):
-            if patron.match(f.stem) or str(frontmatter(f).get("id") or "") == iid:
+            if str(frontmatter(f).get("id") or "") == iid:
                 return f
     return None
 
@@ -455,38 +462,32 @@ def backlog(root: Path, *, carpetas: tuple[Path, Path] | None = None) -> list[di
     root = Path(root)
     tasks_dir, bugs_dir = carpetas if carpetas is not None else backlog_dirs(root)
     items = []
-    for carpeta, paso_def in ((bugs_dir, "bug-fix"), (tasks_dir, "task-dev")):
-        if not carpeta.is_dir():
-            continue
-        for f in sorted(carpeta.glob("*.md")):
-            fm = frontmatter(f)
-            iid = str(fm.get("id") or "").strip()
-            if not iid or fm.get("parent_id"):
-                continue
-            deps = fm.get("depende_de")
-            if isinstance(deps, str):
-                deps = [deps] if deps.strip() else []
-            elif not isinstance(deps, list):
-                deps = []
-            try:
-                peso = int(fm.get("weight", 100))
-            except (TypeError, ValueError):
-                peso = 100
-            items.append(
-                {
-                    "id": iid,
-                    "title": str(fm.get("title") or iid),
-                    "version": str(fm.get("version") or "").strip(),
-                    "status": str(fm.get("status") or "backlog").strip().lower(),
-                    "paso": "bug-fix" if iid.startswith("B-") else paso_def,
-                    "dificultad": str(fm.get("dificultad") or "media").strip().lower(),
-                    "weight": peso,
-                    "depende_de": [str(d).strip() for d in deps if str(d).strip()],
-                    "pendiente_de": str(fm.get("pendiente_de") or "").strip(),
-                    "suite_huella_fallo": fm.get("suite_huella_fallo"),
-                    "path": f,
-                }
-            )
+    for iid, (f, fm) in inventario.fichas(root, (bugs_dir, tasks_dir), frontmatter).items():
+        paso_def = "bug-fix" if f.parent == bugs_dir else "task-dev"
+        deps = fm.get("depende_de")
+        if isinstance(deps, str):
+            deps = [deps] if deps.strip() else []
+        elif not isinstance(deps, list):
+            deps = []
+        try:
+            peso = int(fm.get("weight", 100))
+        except (TypeError, ValueError):
+            peso = 100
+        items.append(
+            {
+                "id": iid,
+                "title": str(fm.get("title") or iid),
+                "version": str(fm.get("version") or "").strip(),
+                "status": str(fm.get("status") or "backlog").strip().lower(),
+                "paso": "bug-fix" if iid.startswith("B-") else paso_def,
+                "dificultad": str(fm.get("dificultad") or "media").strip().lower(),
+                "weight": peso,
+                "depende_de": [str(d).strip() for d in deps if str(d).strip()],
+                "pendiente_de": str(fm.get("pendiente_de") or "").strip(),
+                "suite_huella_fallo": fm.get("suite_huella_fallo"),
+                "path": f,
+            }
+        )
     return items
 
 
@@ -569,6 +570,15 @@ def estado(root: Path, docs: str = "docs/requirements") -> tuple:
     if not (root / "task_config.yaml").is_file():
         return ("PARAR", "Falta task_config.yaml en la raíz del proyecto.")
 
+    try:
+        cfg = inventario.configuracion(root)
+        carpetas = carpetas_maestras(root, cfg)
+        items = backlog(root, carpetas=carpetas)
+        rama_actual = git("branch", "--show-current", cwd=root)
+        activa = None if rama_actual == "main" else inventario.comprobar_rama(rama_actual, cfg)
+    except (ValueError, OSError, entrega.EntregaError) as error:
+        return ("PARAR", str(error))
+
     docs_dir = root / docs
     if (docs_dir / "requirements.md").is_file():
         if not (docs_dir / "req_analysis.md").is_file():
@@ -583,34 +593,30 @@ def estado(root: Path, docs: str = "docs/requirements") -> tuple:
         if not (docs_dir / "work_plan.md").is_file():
             return ("PASO", "work-plan", None)
 
-    carpetas = backlog_dirs(root)
-    items = backlog(root, carpetas=carpetas)
-    if (docs_dir / "requirements.md").is_file() and not items:
+    if activa is None and (docs_dir / "requirements.md").is_file() and not items:
         return ("PASO", "work-plan", None)
-    errs = errores_dependencias(items)
+    if activa is None:
+        abiertas = [vkey(i["version"]) for i in items if vkey(i["version"]) and i["status"] not in CERRADO]
+        if not abiertas:
+            return ("FIN", "No quedan tareas con versión pendientes.")
+        v = nombre_version(min(abiertas))
+        motivo = motivo_apertura(root, rama_actual, v)
+        return ("PARAR", motivo) if motivo else ("PASO", "start-version", v)
+
+    vk = activa
+    v = nombre_version(vk)
+    anteriores = [
+        i["id"] for i in items if i["status"] not in CERRADO and vkey(i["version"]) and vkey(i["version"]) < vk
+    ]
+    if anteriores:
+        return ("PARAR", f"Trabajo pendiente anterior a {v}: {', '.join(anteriores)}.")
+    errs = errores_dependencias([i for i in items if not vkey(i["version"]) or vkey(i["version"]) <= vk])
     if errs:
         return ("PARAR", f"Dependencias inválidas en el backlog: {'; '.join(errs)}")
 
-    abiertas = sorted({vkey(i["version"]) for i in items if vkey(i["version"]) and i["status"] not in CERRADO})
-    rama_actual = git("branch", "--show-current", cwd=root)
-    if rama_actual.startswith(("release/", "hotfix/")):
-        vk_rama = vkey(rama_actual.split("/", 1)[1])
-        if vk_rama and any(vkey(i["version"]) == vk_rama for i in items) and (not abiertas or vk_rama <= abiertas[0]):
-            abiertas = [vk_rama, *[x for x in abiertas if x != vk_rama]]
-
-    if not abiertas:
-        return ("FIN", "No quedan tareas con versión pendientes.")
-
-    vk = abiertas[0]
-    v = nombre_version(vk)
-    prefijos_validos = (f"release/{v}", f"hotfix/{v}", f"release/v{vk[0]}.{vk[1]}")
-    if not rama_actual or not any(rama_actual == p for p in prefijos_validos):
-        motivo = motivo_apertura(root, rama_actual, v)
-        if motivo:
-            return ("PARAR", motivo)
-        return ("PASO", "start-version", v)
-
     suyas = [i for i in items if vkey(i["version"]) == vk]
+    if not suyas:
+        return ("PARAR", f"No hay fichas para la versión activa {v}. Revisa el inventario local.")
     por_id = {i["id"]: i for i in items}
 
     # 1. Revisiones pendientes sobre ítems ya completados (solo superficies críticas o con informe rechazado)
@@ -1200,6 +1206,11 @@ def _invocar_supervisado(
 
         if ref:
             entrega.verificar_referencia(root, ref)
+        if (root / ".git").exists() and iid and not vkey(iid):
+            try:
+                inventario.comprobar_trabajo(root, iid)
+            except (ValueError, OSError) as error:
+                raise entrega.EntregaError(str(error)) from error
         for ruta, anterior in informes:
             entrega.comprobar_ruta(root, ruta)
             _restaurar_informe(ruta, anterior)
@@ -1228,17 +1239,34 @@ def _invocar_supervisado(
 def agente(root: Path, rol: str, prompt: str, reintentos_arnes=None) -> int:
     """Invoca un rol (p. ej. hades) directamente desde CLI y registra sus métricas."""
     root = Path(root)
-    excluir(root)
     paso = os.environ.get("ORQUESTAR_PASO", "manual")
     iid = os.environ.get("ORQUESTAR_ID", "")
+    if not iid and (match := re.search(r"\b[TB]-[A-Z0-9]+(?:-[A-Z0-9]+)*-\d+\b", prompt)):
+        iid = match[0]
+    try:
+        if iid or rol == "artemisa" and (root / "task_config.yaml").is_file():
+            if vkey(iid):
+                inventario.comprobar_trabajo(root, version=iid)
+            else:
+                inventario.comprobar_trabajo(root, iid)
+        elif (root / ".git").exists():
+            inventario.comprobar_principal(root)
+    except (ValueError, OSError, entrega.EntregaError) as error:
+        print(f"[orquestar] PARAR: {error}", file=sys.stderr)
+        return 1
+    excluir(root)
     mandato = construir_prompt_agente(root, rol, prompt)
     inf = root / "docs" / "review" / "code_reviews" / f"{iid}-code-review.md" if iid and rol == "hades" else None
     if inf:
         entrega.comprobar_ruta(root, inf)
     anterior = inf.read_bytes() if inf and inf.is_file() else None
-    codigo, m, salida = _invocar_supervisado(
-        root, rol, paso, iid, mandato, reintentos_arnes, informes=[(inf, anterior)] if inf else []
-    )
+    try:
+        codigo, m, salida = _invocar_supervisado(
+            root, rol, paso, iid, mandato, reintentos_arnes, informes=[(inf, anterior)] if inf else []
+        )
+    except entrega.EntregaError as error:
+        print(f"[orquestar] PARAR: {error}", file=sys.stderr)
+        return 1
     if inf:
         entrega.comprobar_ruta(root, inf)
     veredicto = None
@@ -1723,6 +1751,11 @@ def _ejecutar_paso(root, rol, paso, arg, rama, prompt, docs, reintentos_arnes=No
             fm = frontmatter(ficha)
             if fm.get("id") != arg or fm.get("status") not in ("completed", "blocked"):
                 raise entrega.EntregaError(f"Entrega incompleta de {arg}")
+            try:
+                activa = inventario.comprobar_rama(rama, inventario.configuracion(root))
+                inventario.comprobar_ficha(arg, fm, activa)
+            except ValueError as error:
+                raise entrega.EntregaError(str(error)) from error
             asunto = str(fm.get("title") or paso).splitlines()[0]
         tipo = {"task-dev": "feat", "bug-fix": "fix", "resolver-version": "fix", "start-version": "chore"}.get(
             paso, "docs"
@@ -1809,6 +1842,10 @@ def _candado_buzon(root):
 
 def apuntar(root: Path, tipo: str, titulo: str, usuario: str, perfil: dict | None = None) -> str:
     root = Path(root)
+    try:
+        inventario.comprobar_principal(root)
+    except ValueError as error:
+        raise altas_backlog.AltaError(str(error)) from error
     excluir(root)
     rama = git("branch", "--show-current", cwd=root)
     if not rama:
@@ -1953,7 +1990,10 @@ def parte(root: Path, docs: str = "docs/requirements") -> str:
         diag = diagnostico_revision(root, e[2], fichero_de(root, e[2]), backlog_dirs(root))
         if diag:
             lineas.append(diag)
-    items = backlog(root)
+    try:
+        items = backlog(root)
+    except (ValueError, OSError, entrega.EntregaError):
+        return "\n".join(lineas)
     abiertas = sorted({vkey(i["version"]) for i in items if vkey(i["version"]) and i["status"] not in CERRADO})
     for vk in abiertas[:1]:
         suyas = [
@@ -2001,6 +2041,11 @@ def validar_lanzamiento_bucle(root: Path, docs: str = "docs/requirements") -> No
     except OSError:
         pass
 
+    if (root / ".git").exists():
+        try:
+            inventario.comprobar_principal(root)
+        except (ValueError, entrega.EntregaError) as error:
+            sys.exit(str(error))
     if not (root / "task_config.yaml").is_file():
         reqs = root / docs / "requirements.md"
         if not es_carpeta_personal(root) and not es_raiz_de_unidad(root) and reqs.is_file():
@@ -2418,7 +2463,8 @@ def bucle(
             for error in errores.values():
                 print(f"[orquestar] Alta pendiente en el buzón: {error}", flush=True)
             est = estado(root, docs)
-            if (root / ".git").exists() and (est[0] in ("FIN", "PARAR") or est[:2] == ("PASO", "revisar-version")):
+            terminada = est[0] == "PARAR" and est[1].startswith("Versión ") and " terminada." in est[1]
+            if (root / ".git").exists() and (est[0] == "FIN" or est[:2] == ("PASO", "revisar-version") or terminada):
                 if entrega.cambios(root):
                     raise entrega.EntregaError("Hay ediciones sin confirmar antes del cierre")
 
@@ -2426,7 +2472,7 @@ def bucle(
                 version_cierre = None
                 if est[:2] == ("PASO", "revisar-version"):
                     version_cierre = est[2]
-                elif est[0] == "PARAR" and est[1].startswith("Versión "):
+                elif terminada:
                     version_cierre = git("branch", "--show-current", cwd=root).partition("/")[2]
                 if version_cierre:
                     codigo_suite, huella_suite, salida_suite = _verificar(root, suite_cmd, capturar=True)
@@ -2446,8 +2492,8 @@ def bucle(
                 return 0
             if est[0] == "PARAR":
                 print(f"[orquestar] PARAR: {est[1]}", flush=True)
-                avisar(root, "version" if str(est[1]).startswith("Versión ") else "bloqueo", est[1])
-                return 1 if not str(est[1]).startswith("Versión ") else 0
+                avisar(root, "version" if terminada else "bloqueo", est[1])
+                return 0 if terminada else 1
 
             if max_pasos is not None and pasos_hechos >= max_pasos:
                 print(f"[orquestar] PARAR: alcanzado --max-pasos={max_pasos}.", flush=True)
@@ -2664,7 +2710,7 @@ def bucle(
                 print(f"[orquestar] PARAR: {msg}", flush=True)
                 avisar(root, "error", msg)
                 return 1
-    except entrega.EntregaError as exc:
+    except (entrega.EntregaError, altas_backlog.AltaError) as exc:
         msg = f"Entrega detenida. {exc}. Revisa git status antes de reanudar."
         print(f"[orquestar] PARAR: {msg}", flush=True)
         avisar(root, "bloqueo", msg)

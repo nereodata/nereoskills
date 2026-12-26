@@ -7,7 +7,7 @@ description: Resuelve un objetivo o tarea de principio a fin conforme a la polí
 
 Entrega el objetivo descrito en la ficha siguiendo `PROJECT.md` (si existe en la raíz del proyecto).
 
-Trabaja en la carpeta principal y en la rama de la versión asignada. Si la petición incluye abrir una versión, aplica primero /start-version. Un worktree requiere una petición explícita de desarrollo paralelo.
+Si la petición incluye abrir una versión, aplica primero /start-version. En uso interactivo, ejecuta `adevv comprobar <ID>` antes de empezar o retomar la ficha. En modo orquestado lo comprueba el motor. Si falla, comunica el motivo y detén la operación. Trabaja por turnos en la carpeta principal y la rama activa. Ante una petición de otra copia o rama por tarea, deja la excepción en espera hasta que el usuario decida cómo proceder.
 
 1. **Entender antes de tocar**: Lee la ficha, `PROJECT.md` y el código o contexto previo relacionado (incluidos cambios en curso o notas de relevo). Elige el enfoque proporcional a la naturaleza de la tarea (funcionalidad, refactor, configuración, documentación o investigación).
 2. **Verificar con honestidad**: Comprueba que el resultado funciona y no introduce regresiones usando las herramientas y criterios de `PROJECT.md` (pruebas automatizadas, análisis estático o comprobación directa cuando no sea código).

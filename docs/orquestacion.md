@@ -21,11 +21,23 @@ propio comando en `validation.command`.
 
 Al cerrar una versión, el bucle revisa primero los manuales, tutoriales y guías que pueden verse afectados por el cambio. La revisión incluye documentos ausentes del diff y guarda el dictamen con la huella del producto. Si aparecen correcciones, el bucle crea tareas de esa versión y vuelve al cierre cuando las haya resuelto. La publicación exige un dictamen vigente sin correcciones.
 
-Abre y cierra las versiones desde la carpeta principal. Si la anterior sigue abierta, el bucle indica qué versión hay que cerrar antes de abrir la siguiente. Los worktrees se reservan para peticiones explícitas de desarrollo paralelo.
 5. **Tope corto y bloqueo limpio**: si un ítem acumula `--reintentos` intentos sin progreso (2 por defecto), pasa a `status: blocked` con diagnóstico claro en lugar de ciclar indefinidamente.
 6. **Convergencia y continuidad por ficha**: Artemisa y Hades conservan sus propios hilos mientras trabajan en la misma ficha, incluso al relanzar el bucle sobre el mismo commit. Si cambia o se pierde el modelo/sesión, se informa y se abre un hilo nuevo. Después de tres rechazos por defecto (`--reintentos` + 1), un evaluador independiente (`evaluador` en `orchestration.json`, Astra alto por defecto, reserva Neón alto) puede aceptar con pruebas pertinentes vigentes en verde, orientar una única corrección adicional o detener la ficha con una razón concreta. Su dictamen queda separado del de Hades. Las decisiones finales se muestran en el chat de ejecución y se notifican por Telegram si está configurado.
 
 7. **Métricas append-only**: pasos, invocaciones a roles, verificaciones y eventos de cuota quedan registrados en `orquestar_metricas.jsonl` (`adevv metricas`, `adevv agentes`).
+
+### Trabajo en la copia principal
+
+Los agentes se turnan en la raíz del proyecto. La rama `release/` o `hotfix/` debe coincidir con `project.version` de `task_config.yaml`. Por ejemplo, `release/v1.3` corresponde a `v1.3.0`. Un parche como `v1.3.1` requiere la versión completa en la rama. Las fichas futuras esperan su turno.
+
+| Comando | Comprobación local |
+|---|---|
+| `adevv comprobar T-DEM-0007` | La ficha existe y pertenece a la versión activa. |
+| `adevv comprobar` | La rama y las fichas con versión modificadas fuera del bucle coinciden con la versión activa. |
+| `adevv comprobar --abrir v1.4` | Desde `main`, comprueba el cierre anterior y los pendientes anteriores a v1.4. |
+| `adevv fichas-pendientes v1.3.0` | Enumera trabajo pendiente hasta esa versión y revisiones que faltan para cerrarla. |
+
+Los comandos devuelven un código distinto de cero ante un bloqueo. Si falta una ficha del índice o del último commit, o Git la oculta, revisa la ruta indicada y recupera la copia completa antes de reanudar. Conserva los cambios y la asignación de los pendientes hasta que se decida qué hacer con ellos. El flujo ordinario no recorre otros worktrees ni busca fichas en el historial.
 
 ### Perfiles estrictos por ficha
 

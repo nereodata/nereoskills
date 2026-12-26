@@ -73,7 +73,7 @@ class OrquestadorLigeroTests(unittest.TestCase):
         self.tarea("B-DEM-0001", "planned", weight=50)
         self.tarea("T-DEM-0010", "planned", version="v0.2.0", weight=10)
 
-        with patch.object(motor, "git", return_value="main"):
+        with patch.object(motor, "git", return_value="main"), patch.object(motor, "motivo_apertura", return_value=""):
             self.assertEqual(motor.estado(self.root), ("PASO", "start-version", "v0.1"))
 
         with patch.object(motor, "git", return_value="release/v0.1"):
@@ -211,6 +211,7 @@ class OrquestadorLigeroTests(unittest.TestCase):
         self.assertFalse(consulta["hades"]["permite_reservas"])
 
     def test_agente_solo_atribuye_dictamenes_de_la_invocacion_correcta(self):
+        self.enterContext(patch.object(motor.inventario, "comprobar_trabajo", return_value="release/v0.1"))
         iid = "T-DEM-0044"
         self.tarea(
             iid, "completed", extra="perfil: {estricto: true, hades: {harness: agy, model: neon, effort: high}}\n"
@@ -270,6 +271,7 @@ class OrquestadorLigeroTests(unittest.TestCase):
                 self.assertEqual(informe.read_text(encoding="utf-8"), anterior)
 
     def test_esfuerzo_no_admitido_y_cuota_previa_no_simulan_una_ejecucion(self):
+        self.enterContext(patch.object(motor.inventario, "comprobar_trabajo", return_value="release/v0.1"))
         iid = "T-DEM-0044"
         with (
             patch.dict(motor.os.environ, ORQUESTAR_ID=iid),
@@ -414,6 +416,7 @@ class OrquestadorLigeroTests(unittest.TestCase):
 
     def test_suite_roja_registra_bug_lo_corrige_y_reanuda_revision(self):
         version = "v0.1.4"
+        self.escribir("task_config.yaml", f"project:\n  prefix: DEM\n  version: {version}\n")
         self.tarea("B-DEM-0007", "completed", version=version)
         self.escribir("docs/review/code_reviews/B-DEM-0007-code-review.md", "**Veredicto:** APROBADO\n")
         self.escribir("orchestration.json", '{"execution": {"critical_paths": ["suite.py"]}}\n')
@@ -916,6 +919,8 @@ class OrquestadorLigeroTests(unittest.TestCase):
                 self.assertEqual(progreso.evaluar()["progreso"], esperado)
 
     def test_agente_reintenta_solo_mientras_cambia_la_huella_y_avisa_una_vez(self):
+        self.enterContext(patch.object(motor.inventario, "comprobar_trabajo", return_value="release/v0.1"))
+
         def ejecutar(cmd, root, arnes, **kw):
             if lanzar.call_count == 2:
                 self.escribir("avance.py", "x = 2")
@@ -936,6 +941,7 @@ class OrquestadorLigeroTests(unittest.TestCase):
         self.assertEqual([x["decision"] for x in eventos], ["reintentar", "reintentar", "parar"])
 
     def test_agente_bloqueado_no_prueba_reservas_ni_reintenta(self):
+        self.enterContext(patch.object(motor.inventario, "comprobar_trabajo", return_value="release/v0.1"))
         self.escribir("orchestration.json", '{"artemisa":{"harness":"agy","reserva":[{"harness":"codex"}]}}')
         for codigo, salida in [(1, "401 token caducado"), (0, "pendiente_de: humano. Falta elegir región")]:
             with (
@@ -997,6 +1003,7 @@ class OrquestadorLigeroTests(unittest.TestCase):
         self.assertNotEqual(motor.huella_producto(self.root), h1)
 
     def test_cli_agentes_metricas_version_filtro_y_rol_explicito_hades(self):
+        self.enterContext(patch.object(motor.inventario, "comprobar_trabajo", return_value="release/v0.1"))
         self.escribir(
             "orchestration.json",
             json.dumps(
@@ -1445,6 +1452,7 @@ class OrquestadorLigeroTests(unittest.TestCase):
         self.assertFalse(d_real["cuota_supuesta"])
 
     def test_fallo_tecnico_prueba_reservas_y_bucle_reintenta_sin_esperar_ni_bloquear_ficha(self):
+        self.enterContext(patch.object(motor.inventario, "comprobar_trabajo", return_value="release/v0.1"))
         # 1. Cualquier fallo técnico (p. ej. 503 red) en _invocar_con_reservas prueba la reserva
         self.escribir(
             "orchestration.json",

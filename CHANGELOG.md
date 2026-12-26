@@ -4,6 +4,10 @@ Todos los cambios relevantes de este proyecto se documentan en este archivo.
 
 ## [Sin publicar]
 
+### Corregido
+
+- **T-ADV-0066**. El bucle y las órdenes individuales comprueban la carpeta principal, la rama y la versión de la ficha. El cierre detecta inventarios incompletos y pendientes de versiones anteriores.
+
 ## [1.5.0] - 2026-12-26
 
 ### Corregido

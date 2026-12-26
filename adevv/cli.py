@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 from typing import List, Optional, TextIO
 
-from adevv import __version__, backlog, migrate, processes, updater
+from adevv import __version__, backlog, inventario, migrate, processes, release_tools, updater
 from adevv.store import (
     get_active_info,
     get_active_version_dir,
@@ -327,12 +327,22 @@ def main_cli(args: Optional[List[str]] = None, out: Optional[TextIO] = None, err
 
     subparsers = parser.add_subparsers(dest="subcommand")
     instalar_parser = subparsers.add_parser("instalar", help="sincroniza las carpetas de los arneses")
-    instalar_parser.add_argument("--forzar", action="store_true", help="sobrescribe archivos del registro editados a mano")
-    actualizar_parser = subparsers.add_parser("actualizar", help="actualiza adevv a la última versión publicada o a una específica")
-    actualizar_parser.add_argument("target_version", nargs="?", default=None, help="versión específica X.Y.Z a instalar")
+    instalar_parser.add_argument(
+        "--forzar", action="store_true", help="sobrescribe archivos del registro editados a mano"
+    )
+    actualizar_parser = subparsers.add_parser(
+        "actualizar", help="actualiza adevv a la última versión publicada o a una específica"
+    )
+    actualizar_parser.add_argument(
+        "target_version", nargs="?", default=None, help="versión específica X.Y.Z a instalar"
+    )
     subparsers.add_parser("orquestar", add_help=False, help="despacha el bucle o comandos de orquestación")
-    subparsers.add_parser("agentes", add_help=False, help="muestra los agentes configurados y el porcentaje de cuota consumido")
-    subparsers.add_parser("agents", add_help=False, help="muestra los agentes configurados y el porcentaje de cuota consumido")
+    subparsers.add_parser(
+        "agentes", add_help=False, help="muestra los agentes configurados y el porcentaje de cuota consumido"
+    )
+    subparsers.add_parser(
+        "agents", add_help=False, help="muestra los agentes configurados y el porcentaje de cuota consumido"
+    )
     subparsers.add_parser("metrics", add_help=False, help="muestra métricas de consumo y exporta CSV")
     subparsers.add_parser("metricas", add_help=False, help="muestra métricas de consumo y exporta CSV")
     subparsers.add_parser("telegram", add_help=False, help="despacha el gateway de Telegram")
@@ -344,7 +354,11 @@ def main_cli(args: Optional[List[str]] = None, out: Optional[TextIO] = None, err
     alta.add_argument("--adjunto", type=Path, action="append", default=[], help="archivo que se copiará como adjunto")
     alta.add_argument("--componente", help="sufijo del prefijo de ID para una ficha hija")
     alta.add_argument("--carpeta", help="carpeta del componente relativa a la raíz del proyecto")
-    pendientes = subparsers.add_parser("fichas-pendientes", help="avisa de fichas de una versión en otros worktrees")
+    comprobar = subparsers.add_parser("comprobar", help="valida el trabajo local sin modificarlo")
+    objetivo = comprobar.add_mutually_exclusive_group()
+    objetivo.add_argument("ficha", nargs="?", help="ID de la ficha que se va a desarrollar o retomar")
+    objetivo.add_argument("--abrir", metavar="VERSION", help="comprueba la apertura desde main")
+    pendientes = subparsers.add_parser("fichas-pendientes", help="comprueba los pendientes locales hasta la versión")
     pendientes.add_argument("version", help="vX.Y o vX.Y.Z")
 
     if args and args[0] in ("agentes", "agents"):
@@ -358,9 +372,9 @@ def main_cli(args: Optional[List[str]] = None, out: Optional[TextIO] = None, err
     if args and args[0] in ("metrics", "metricas"):
         raw_sub = args[1:]
         norm_sub = [
-            "--version-filtro" if tok in ("--version", "-v") else (
-                f"--version-filtro={tok.split('=', 1)[1]}" if tok.startswith("--version=") else tok
-            )
+            "--version-filtro"
+            if tok in ("--version", "-v")
+            else (f"--version-filtro={tok.split('=', 1)[1]}" if tok.startswith("--version=") else tok)
             for tok in raw_sub
         ]
         res, msg, ver = updater.evaluar_comprobacion_actualizacion(es_instalar=False)
@@ -372,7 +386,7 @@ def main_cli(args: Optional[List[str]] = None, out: Optional[TextIO] = None, err
 
     parsed, remaining = parser.parse_known_args(args)
 
-    if parsed.subcommand in ("alta", "fichas-pendientes"):
+    if parsed.subcommand in ("alta", "comprobar", "fichas-pendientes"):
         if remaining:
             parser.error("argumentos no reconocidos: " + " ".join(remaining))
         try:
@@ -389,16 +403,29 @@ def main_cli(args: Optional[List[str]] = None, out: Optional[TextIO] = None, err
                         carpeta=parsed.carpeta,
                     )
                 print(resultado, file=out_stream)
+            elif parsed.subcommand == "comprobar":
+                root = Path.cwd()
+                if parsed.abrir:
+                    inventario.comprobar_principal(root)
+                    rama = release_tools._git(root, "branch", "--show-current")
+                    motivo = release_tools.motivo_apertura(root, rama, parsed.abrir)
+                    if motivo:
+                        raise ValueError(motivo)
+                else:
+                    rama = inventario.comprobar_trabajo(root, parsed.ficha, cambios_locales=not parsed.ficha)
+                print(f"OK · {rama} · {parsed.ficha or parsed.abrir or 'inventario local'}", file=out_stream)
             else:
-                for aviso in backlog.avisos_version(Path.cwd(), parsed.version):
+                avisos = backlog.avisos_version(Path.cwd(), parsed.version)
+                for aviso in avisos:
                     print(aviso, file=out_stream)
-        except (backlog.AltaError, OSError, ValueError) as error:
+                return int(bool(avisos))
+        except (RuntimeError, OSError, ValueError) as error:
             print(f"Error: {error}", file=err_stream)
             return 1
         return 0
 
     if parsed.subcommand is not None and parsed.subcommand != "actualizar":
-        es_instalar = (parsed.subcommand == "instalar")
+        es_instalar = parsed.subcommand == "instalar"
         res, msg, ver = updater.evaluar_comprobacion_actualizacion(es_instalar=es_instalar)
         if msg:
             print(msg, file=err_stream)
@@ -419,19 +446,19 @@ def main_cli(args: Optional[List[str]] = None, out: Optional[TextIO] = None, err
 
     if parsed.subcommand == "orquestar":
         idx = args.index("orquestar")
-        sub_args = args[idx + 1:]
+        sub_args = args[idx + 1 :]
         script_path = _resolver_script("skills/orquestar/orquestar.py")
         return _despachar_script(script_path, sub_args, out_stream, err_stream)
 
     if parsed.subcommand == "telegram":
         idx = args.index("telegram")
-        sub_args = args[idx + 1:]
+        sub_args = args[idx + 1 :]
         script_path = _resolver_script("skills/telegram_gateway/gateway.py")
         return _despachar_script(script_path, sub_args, out_stream, err_stream)
 
     if parsed.subcommand == "release":
         idx = args.index("release")
-        sub_args = args[idx + 1:]
+        sub_args = args[idx + 1 :]
         if not sub_args:
             print("Uso: adevv release manifiestos|completitud|changelog [argumentos...]", file=err_stream)
             return 1
@@ -445,7 +472,10 @@ def main_cli(args: Optional[List[str]] = None, out: Optional[TextIO] = None, err
             script_path = _resolver_script(scripts_map[sub])
             return _despachar_script(script_path, sub_args[1:], out_stream, err_stream)
         else:
-            print(f"Subcomando de release no reconocido: '{sub}'. Opciones: manifiestos, completitud, changelog", file=err_stream)
+            print(
+                f"Subcomando de release no reconocido: '{sub}'. Opciones: manifiestos, completitud, changelog",
+                file=err_stream,
+            )
             return 1
 
     if not parsed.subcommand:
@@ -455,10 +485,10 @@ def main_cli(args: Optional[List[str]] = None, out: Optional[TextIO] = None, err
 
 
 def main() -> None:
-    if hasattr(sys.stdout, 'reconfigure'):
-        sys.stdout.reconfigure(encoding='utf-8', errors='replace')
-    if hasattr(sys.stderr, 'reconfigure'):
-        sys.stderr.reconfigure(encoding='utf-8', errors='replace')
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     sys.exit(main_cli(sys.argv[1:]))
 
 
