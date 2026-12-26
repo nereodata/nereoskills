@@ -1,0 +1,11 @@
+{
+  "version": "v1.5.3",
+  "base": "f5e1950261527c38cbe17c65fe9b445c0a28c710",
+  "huella": "2474d749f38be450ddb31bae8d45713e589157408e24ecda2072d9acd8d468f9",
+  "alcance": "Revisé el impacto de B-ADV-0071 en v1.5.3. El README explica cómo actualizar la CLI y el motor, sincronizar las reglas de Codex, Claude Code y Antigravity por perfil, proteger las instrucciones personales y volver a 1.5.2. Contrasté el alta y el desarrollo de fichas en chats directos con las comprobaciones de rama y versión. La guía de orquestación mantiene la distinción entre el commit local interactivo, la entrega individual con --agente y el commit a cargo del motor. El envío al remoto requiere autorización expresa. Las fichas de Telegram siguen en el backlog.",
+  "revisados": [
+    "README.md",
+    "docs/orquestacion.md"
+  ],
+  "correcciones": []
+}
